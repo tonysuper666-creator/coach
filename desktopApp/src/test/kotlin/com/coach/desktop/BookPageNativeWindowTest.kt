@@ -19,12 +19,10 @@ import com.sun.jna.Pointer
 import com.sun.jna.win32.StdCallLibrary
 import java.awt.AWTEvent
 import java.awt.GraphicsEnvironment
-import java.awt.Point
 import java.awt.Robot
 import java.awt.Toolkit
 import java.awt.Window
 import java.awt.event.AWTEventListener
-import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 import java.nio.file.Files
 import java.nio.file.Path
@@ -113,9 +111,7 @@ class BookPageNativeWindowTest {
                     waitFor("reflow text") { node(window, "reader-text") != null }
                     shot(window, dark, "pdf-text")
                     val robot = Robot().apply { autoDelay = 50 }
-                    // A semantics click does not activate the OS window. Take keyboard foreground
-                    // with a real click, then focus the reader rather than the view toggle.
-                    focusReader(window, robot)
+                    focusReader(window)
                     val seen = mutableSetOf<String>()
                     fun text() = edt { node(window, "reader-text")!!.config[SemanticsProperties.Text].single().text }
                     seen += text()
@@ -166,7 +162,7 @@ class BookPageNativeWindowTest {
                     println("NATIVE_PAGINATION theme=${if (dark) "dark" else "light"} keyboardTurns=10 sourceExact=true viewRoundTrip=true; checking spread resize next")
                     // Leave a following chapter available, so two sheets means two
                     // actual bodies rather than an empty final right-hand sheet.
-                    focusReader(window, robot)
+                    focusReader(window)
                     val lastText = text()
                     pressReaderKey(window, robot, KeyEvent.VK_PAGE_UP, keysHere)
                     waitFor("chapter before final page") { controller.state.value.page == beforeResize - 1 && text() != lastText }
@@ -256,24 +252,17 @@ class BookPageNativeWindowTest {
     private fun frontWindow(window: Window): Window = edt {
         window.ownedWindows.filterIsInstance<ComposeDialog>().lastOrNull { it.isVisible }?.let(::frontWindow) ?: window
     }
-    private fun focusReader(window: ComposeWindow, robot: Robot) {
+    private fun focusReader(window: ComposeWindow) {
         foreground {
             activate(window)
-            val target = edt {
-                val bounds = node(window, "reader-page")!!.boundsInRoot
-                val origin = window.contentPane.locationOnScreen
-                val scale = window.graphicsConfiguration.defaultTransform
-                Point(origin.x + (bounds.center.x / scale.scaleX).toInt(),
-                    origin.y + ((bounds.bottom - 30) / scale.scaleY).toInt())
+            edt { window.requestFocus() }
+            waitFor("OS keyboard foreground") {
+                NativeWindowForeground.isForeground(window) && edt { window.isFocused }
             }
-            robot.mouseMove(target.x, target.y)
-            robot.mousePress(InputEvent.BUTTON1_DOWN_MASK); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK)
-            robot.waitForIdle()
             edt { assertTrue(node(window, "reader-page")!!.config[SemanticsActions.RequestFocus].action!!.invoke()) }
-            assertTrue(window.isFocused, diagnostics())
-        }
-        waitFor("Compose reader keyboard focus") {
-            node(window, "reader-page")!!.config.getOrNull(SemanticsProperties.Focused) == true
+            waitFor("Compose reader keyboard focus") {
+                edt { window.isFocused && node(window, "reader-page")!!.config.getOrNull(SemanticsProperties.Focused) == true }
+            }
         }
     }
     private fun pressReaderKey(window: ComposeWindow, robot: Robot, key: Int, keysHere: AtomicInteger) {

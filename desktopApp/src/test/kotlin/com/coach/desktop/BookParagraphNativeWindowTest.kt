@@ -7,7 +7,6 @@ import androidx.compose.ui.awt.ComposeDialog
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.AnnotatedString
-import com.coach.client.PairedCredentials
 import com.coach.desktop.books.*
 import kotlinx.coroutines.runBlocking
 import org.apache.pdfbox.pdmodel.PDDocument
@@ -17,8 +16,6 @@ import org.apache.pdfbox.pdmodel.font.PDType0Font
 import org.junit.Assume.assumeTrue
 import java.awt.GraphicsEnvironment
 import java.awt.Robot
-import java.awt.Point
-import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 import java.nio.file.Files
 import java.nio.file.Path
@@ -69,18 +66,8 @@ class BookParagraphNativeWindowTest {
                 assertTrue(model.display.contains("existing experience"), "PDF English hard line must join: ${source.replace("\n", "<LF>")}")
             }
             // #570（TON-1784）起问一段走伴读侧栏，请求经 BookExplainer 发出；这里替身只记下被选中的那一段。
-            var requested: SourceBlock? = null
-            val explainer = object : BookExplainer(library = controller.library) {
-                override suspend fun load() {
-                    loaded = true
-                    identity = DesktopIdentity(serverUrl = "http://127.0.0.1:1", credentials = PairedCredentials("desktop", "tok", "owner"))
-                }
-                override suspend fun explainSelection(kind: String, chosen: SourceBlock, context: ExplainSectionContext?,
-                    question: String?, history: List<FollowUpTurn>, requestId: String): ExplainResult {
-                    requested = chosen
-                    return ExplainResult.Done(Explanation("隔离验收回复，用于检查出处。【S1】", listOf(Citation("S1", chosen.id, chosen.page)), 10L))
-                }
-            }
+            val explainer = NativePassageExplainer(controller.library)
+            ReadingSettings(controller.library.directory).chooseAutoGuide(false)
             for (dark in listOf(false, true)) {
                 System.setProperty("coach.windows.theme", if (dark) "dark" else "light")
                 controller.library.saveTextView(controller.state.value.book!!.id, false)
@@ -105,12 +92,7 @@ class BookParagraphNativeWindowTest {
                     waitFor("reflow text") { node(window, "reader-text") != null }
                     shot(window, dark, "pdf-text")
                     val robot = Robot().apply { autoDelay = 50 }
-                    // A semantics click does not activate the OS window. Take keyboard foreground
-                    // with a real click, then focus the reader rather than the view toggle.
-                    focusReader(window, robot)
-                    waitFor("native reader keyboard focus") {
-                        edt { window.isFocused && node(window, "reader-page")!!.config.getOrNull(SemanticsProperties.Focused) == true }
-                    }
+                    focusReader(window)
                     // 十次翻页之间前台可能被另一道作业拿走（winbox 两个槽共用一个控制台会话），
                     // 被吃掉的那次按键根本进不了这个进程。所以每次按键都在前台互斥量里送到本窗口，
                     // 并核对键真的到过这里：没到就重发（它没到过应用，不算产品没翻页）；到了却没翻页才是产品问题。
@@ -143,7 +125,7 @@ class BookParagraphNativeWindowTest {
                     shot(window, dark, "narrow-single-column")
                     // #570（TON-1784）起「问这段」在伴读侧栏：开侧栏 → 提问 → 选本页段落 → 在侧栏输入框发问；
                     // 原来的出处弹窗已删，出处是回复里的引用，点它回到原文。
-                    requested = null
+                    explainer.requested = null
                     click(window, "immersive-companion-toggle")
                     click(window, "companion-tab-ask")
                     // TON-1848 起这本书上一次的问答存进 SQLite，再开提问页会接着显示：上一轮问过的那段还挂在引文里，
@@ -158,8 +140,9 @@ class BookParagraphNativeWindowTest {
                     waitFor("companion question input") { node(window, "inline-followup-input") != null }
                     edt { assertTrue(node(window, "inline-followup-input")!!.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("解释这段话。"))) }
                     click(window, "inline-followup-send")
-                    waitFor("companion reply with its citation") { requested != null && node(window, "explain-citation") != null }
-                    val passage = assertNotNull(requested)
+                    waitFor("selected passage reaches companion") { explainer.requested != null }
+                    waitFor("companion reply with its citation") { node(window, "explain-citation") != null }
+                    val passage = assertNotNull(explainer.requested)
                     assertEquals(11, passage.page)
                     assertEquals(originals.getValue(11).substring(passage.start, passage.end), passage.text)
                     shot(window, dark, "exact-source")
@@ -197,6 +180,12 @@ class BookParagraphNativeWindowTest {
     private fun node(window: ComposeWindow, tag: String) = edt { nodes(window).firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == tag } }
     // #570（TON-1784）把「原页 / 文字」切换收进顶栏「更多」菜单里的分段胶囊：先开菜单，再点要去的那一段。
     private fun selectView(window: ComposeWindow, text: Boolean) {
+        if (node(window, "immersive-more-menu") == null) {
+            NativeWindowForeground.action {
+                NativeWindowForeground.activate(window) { diagnostics(window) }
+                Robot().apply { keyPress(KeyEvent.VK_TAB); keyRelease(KeyEvent.VK_TAB); waitForIdle() }
+            }
+        }
         // 选中一段后菜单自己收起（有退出动画）；等它真正消失，下一次再开菜单才不会撞上正在关的那一个。
         click(window, "immersive-more-menu")
         click(window, if (text) "view-mode-text" else "view-mode-original")
@@ -236,21 +225,17 @@ class BookParagraphNativeWindowTest {
             }
         }
     }
-    private fun focusReader(window: ComposeWindow, robot: Robot) {
+    private fun focusReader(window: ComposeWindow) {
         NativeWindowForeground.action {
             NativeWindowForeground.activate(window) { diagnostics(window) }
-            val target = edt {
-                val bounds = node(window, "reader-page")!!.boundsInRoot
-                val origin = window.contentPane.locationOnScreen
-                val scale = window.graphicsConfiguration.defaultTransform
-                Point(origin.x + (bounds.center.x / scale.scaleX).toInt(),
-                    origin.y + ((bounds.bottom - 30) / scale.scaleY).toInt())
+            edt { window.requestFocus() }
+            waitFor("OS keyboard foreground", { diagnostics(window) }) {
+                NativeWindowForeground.isForeground(window) && edt { window.isFocused }
             }
-            robot.mouseMove(target.x, target.y)
-            robot.mousePress(InputEvent.BUTTON1_DOWN_MASK); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK)
-            robot.waitForIdle()
             edt { assertTrue(node(window, "reader-page")!!.config[SemanticsActions.RequestFocus].action!!.invoke()) }
-            assertTrue(window.isFocused, "the click did not leave this window with the keyboard foreground; ${diagnostics(window)}")
+            waitFor("native reader keyboard focus", { diagnostics(window) }) {
+                edt { window.isFocused && node(window, "reader-page")!!.config.getOrNull(SemanticsProperties.Focused) == true }
+            }
         }
     }
     private fun awaitArrival(arrivals: WindowKeyArrivals, before: Int, timeoutMillis: Long = 2_000): Boolean {

@@ -7,7 +7,6 @@ import androidx.compose.ui.awt.ComposeDialog
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.AnnotatedString
-import com.coach.client.PairedCredentials
 import com.coach.desktop.books.*
 import kotlinx.coroutines.runBlocking
 import org.apache.pdfbox.pdmodel.PDDocument
@@ -78,18 +77,7 @@ class BookPageNativeWindowTest {
                 assertTrue(model.display.contains("existing experience"), "PDF English hard line must join: ${source.replace("\n", "<LF>")}")
             }
             // #570（TON-1784）起问一段走伴读侧栏，请求经 BookExplainer 发出；这里替身只记下被选中的那一段。
-            var requested: SourceBlock? = null
-            val explainer = object : BookExplainer(library = controller.library) {
-                override suspend fun load() {
-                    loaded = true
-                    identity = DesktopIdentity(serverUrl = "http://127.0.0.1:1", credentials = PairedCredentials("desktop", "tok", "owner"))
-                }
-                override suspend fun explainSelection(kind: String, chosen: SourceBlock, context: ExplainSectionContext?,
-                    question: String?, history: List<FollowUpTurn>, requestId: String): ExplainResult {
-                    requested = chosen
-                    return ExplainResult.Done(Explanation("隔离验收回复，用于检查出处。【S1】", listOf(Citation("S1", chosen.id, chosen.page)), 10L))
-                }
-            }
+            val explainer = NativePassageExplainer(controller.library)
             // 本条验键盘逐页翻和重排锚点，不验导读。自动导读开着、讲解可用时，沉浸正文外侧会留难点小标栏（TON-1853），
             // 正文变窄、这本自造书一页就排不进一屏，「一页一屏」的前提不成立；这里关掉自动导读。
             ReadingSettings(controller.library.directory).chooseAutoGuide(false)
@@ -142,7 +130,7 @@ class BookPageNativeWindowTest {
                     shot(window, dark, "keyboard-page-11")
                     // #570（TON-1784）起「问这段」在伴读侧栏：开侧栏 → 提问 → 选本页段落 → 在侧栏输入框发问；
                     // 原来的出处弹窗已删，出处是回复里的引用，点它回到原文。
-                    requested = null
+                    explainer.requested = null
                     click(window, "immersive-companion-toggle")
                     click(window, "companion-tab-ask")
                     // TON-1848 起这本书上一次的问答存进 SQLite，再开提问页会接着显示：上一轮问过的那段还挂在引文里，
@@ -157,8 +145,9 @@ class BookPageNativeWindowTest {
                     waitFor("companion question input") { node(window, "inline-followup-input") != null }
                     edt { assertTrue(node(window, "inline-followup-input")!!.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("解释这段话。"))) }
                     click(window, "inline-followup-send")
-                    waitFor("companion reply with its citation") { requested != null && node(window, "explain-citation") != null }
-                    val passage = assertNotNull(requested)
+                    waitFor("selected passage reaches companion") { explainer.requested != null }
+                    waitFor("companion reply with its citation") { node(window, "explain-citation") != null }
+                    val passage = assertNotNull(explainer.requested)
                     assertEquals(beforeResize, passage.page)
                     assertEquals(originals.getValue(beforeResize).substring(passage.start, passage.end), passage.text)
                     shot(window, dark, "exact-source")

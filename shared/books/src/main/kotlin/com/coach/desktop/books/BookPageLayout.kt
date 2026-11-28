@@ -210,7 +210,12 @@ internal fun planBookChapters(
     }).distinctBy { it.first }.sortedBy { it.first }
     val bodyBoundary = bodyStart?.let { anchor ->
         starts.firstOrNull { (_, page) -> page.number == anchor.importPage && anchor.offsetUtf16 in page.text.indices }
-            ?.let { (base, page) -> base + safeBookBoundary(page.text, anchor.offsetUtf16) }
+            ?.let { (base, page) ->
+                val offset = safeBookBoundary(page.text, anchor.offsetUtf16)
+                // A physical-page marker is part of the following body, never a sheet of its own.
+                val prefix = page.text.substring(0, offset).trim()
+                if (physicalPageMarkerRegex.matches(prefix)) base else base + offset
+            }
     }
     // Physical-page metadata belongs to the following heading unless the body
     // explicitly starts later, between the metadata and the heading.

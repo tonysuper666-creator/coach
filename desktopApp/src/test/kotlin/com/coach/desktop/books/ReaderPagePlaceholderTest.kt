@@ -116,10 +116,9 @@ class ReaderPagePlaceholderTest {
             }
             onNodeWithTag("next-page").performClick()
             waitUntil(timeoutMillis = 20_000) { controller.state.value.page == 2 }
-            waitUntil(timeoutMillis = 20_000) {
-                runCatching { onNodeWithTag("remote-image").fetchSemanticsNode() }.isSuccess
-            }
-            val image = onNodeWithTag("remote-image").fetchSemanticsNode().size
+            val landscape = onNode(hasTestTag("remote-image") and hasAnyAncestor(hasTestTag("original-pdf-page-2")))
+            waitUntil(timeoutMillis = 20_000) { runCatching { landscape.assertIsDisplayed() }.isSuccess }
+            val image = landscape.fetchSemanticsNode().size
             val aspect = image.width.toFloat() / image.height
             assertTrue(aspect > 1f, "第 2 页是横页，应该铺横纸，实际 $aspect")
             assertEquals(842f / 595f, aspect, 0.01f)
@@ -127,6 +126,8 @@ class ReaderPagePlaceholderTest {
     }
 
     private fun ComposeUiTest.openOriginalPage() {
+        if (onAllNodesWithTag("original-pdf-scroll").fetchSemanticsNodes().isNotEmpty() ||
+            onAllNodesWithTag("original-pdf-paged").fetchSemanticsNodes().isNotEmpty()) return
         revealReaderHud()
         onNodeWithTag("immersive-more-menu").performClick()
         onNodeWithTag("view-mode-original").performClick()

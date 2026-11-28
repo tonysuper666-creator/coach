@@ -87,18 +87,18 @@ internal fun Connection.cacheForStructure(expected: Textbook?, write: () -> Unit
         write()
         return
     }
-    autoCommit = false
+    // Reserve the writer before reading the revision. Concurrent mode and chapter
+    // replies cannot upgrade two read snapshots into writes at the same time.
+    createStatement().use { it.execute("BEGIN IMMEDIATE") }
     try {
         val revision = prepareStatement("SELECT json_extract(payload,'$.editRevision') FROM book_structures WHERE book=?").use {
             it.setString(1, expected.id)
             it.executeQuery().use { row -> if (row.next()) row.getString(1) else null }
         }
         if (revision == expected.structure?.editRevision) write()
-        commit()
-    } catch (error: Exception) {
-        rollback()
+        createStatement().use { it.execute("COMMIT") }
+    } catch (error: Throwable) {
+        createStatement().use { it.execute("ROLLBACK") }
         throw error
-    } finally {
-        autoCommit = true
     }
 }

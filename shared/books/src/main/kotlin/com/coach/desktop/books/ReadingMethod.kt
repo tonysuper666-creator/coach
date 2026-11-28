@@ -64,6 +64,7 @@ internal data class ReadingMethodSignals(
     val ocrDone: Boolean = false,
     /** Classical Chinese text (e.g. Pre-Qin philosophy, Han chronicles, late-Qing translations). */
     val classicalChinese: Boolean = false,
+    val genre: BookReadingGenre? = null,
 )
 
 internal data class ReadingMethodChoice(val method: ReadingMethod, val reason: String)
@@ -80,6 +81,7 @@ internal object ReadingMethodSelector {
             }
             return ReadingMethodChoice(ReadingMethod.AFTER, reason)
         }
+        signals.genre?.let { return ReadingMethodChoice(ReadingMethod.DURING, it.reason) }
         if (signals.exerciseSections >= 1 && signals.formulaMarks >= FORMULA_MARKS_FOR_TEXTBOOK) {
             val reason = if (signals.grounded) {
                 "这本书有 ${signals.exerciseSections} 处章末练习，也有公式，先做几道再读，读完对照。"
@@ -115,9 +117,7 @@ internal object ReadingMethodSelector {
             val chapters = if (signals.chapterCount > 0) "全书 ${signals.chapterCount} 章，" else ""
             return "这是历史书，${chapters}没有章末题。读到一节就停一下，用自己的话说这段讲了什么。"
         }
-        val treatise = noExercises && fewFormulas && (
-            signals.argumentCues > 0 || (signals.pageCount >= 150 && signals.chapterCount >= 8)
-            )
+        val treatise = noExercises && fewFormulas && signals.argumentCues > 0
         if (treatise && signals.chapterCount > 0) {
             return "全书 ${signals.chapterCount} 章，每章一个论点，没有章末题。读到一节就停下来，用自己的话说。"
         }
@@ -144,6 +144,9 @@ internal object ReadingMethodSelector {
         }
         if (signals.ocrDone && signals.pageCount > 0) {
             return "这是扫描版，共 ${signals.pageCount} 页，正文已经认出来了，没有章末题。读到一节就停一下，用自己的话说刚刚读到的意思。"
+        }
+        if (signals.chapterCount >= 8 && signals.pageCount >= 150) {
+            return "全书分为 ${signals.chapterCount} 章。每读完一节，停下来回顾刚读过的内容。"
         }
         return "这本看不出成套的习题和公式，读到一节就停下来，用自己的话说。"
     }
@@ -435,6 +438,14 @@ internal object ReadingMethodSignalsReader {
             ocrDone = book.format.equals("pdf", ignoreCase = true) && book.pages.isNotEmpty() &&
                 book.pages.count { it.ocr } * 2 >= book.pages.size,
             classicalChinese = ClassicalAnnotationLayer.isClassicalChineseBook(book),
+            genre = BookReadingGenre.detect(
+                book.title,
+                book.pages.take(BookReadingGenre.OPENING_PAGES).joinToString("\n") { it.text.take(BookReadingGenre.SAMPLE_CHARS) },
+                BookReadingGenre.bodyPages(book.pages.size).joinToString("\n") { page ->
+                    book.pages[page - 1].text.take(BookReadingGenre.SAMPLE_CHARS)
+                },
+                materialKind,
+            ),
         )
     }
 

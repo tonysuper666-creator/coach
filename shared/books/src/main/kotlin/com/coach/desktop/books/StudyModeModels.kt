@@ -131,7 +131,7 @@ internal data class BookStudyPreference(
     val bookId: String,
     val mode: BookStudyMode = BookStudyMode.READ_THROUGH,
     val userLocked: Boolean = false,
-    val defaultReason: String = "英文专业教材，默认逐节精读配中英对照；随时可换。",
+    val defaultReason: String = "按章节顺序读，随时可以切换学法。",
     val detailLevel: ExplainDetailLevel = ExplainDetailLevel.DETAILED,
     val explainLang: ExplainLanguage = ExplainLanguage.BILINGUAL,
     val dailyMinutes: Int? = null,
@@ -169,6 +169,7 @@ internal object SmartDefaultModeResolver {
         readChapterRatio: Double,
         today: LocalDate = LocalDate.now(),
         courseIsExam: Boolean = !courseExamDate.isNullOrBlank(),
+        bodySample: String = "",
     ): BookStudyPreference {
         val isEnglishHeavy = LATIN_WORD_RE.findAll(sampleText.ifBlank { title }).count() >= 5
         val defaultLang = if (isEnglishHeavy) ExplainLanguage.BILINGUAL else ExplainLanguage.ZH
@@ -214,6 +215,15 @@ internal object SmartDefaultModeResolver {
                 explainLang = defaultLang,
             )
         }
+        BookReadingGenre.detect(title, sampleText, bodySample, materialKind)?.let { genre ->
+            return BookStudyPreference(
+                bookId = bookId,
+                mode = BookStudyMode.READ_THROUGH,
+                defaultReason = genre.reason,
+                detailLevel = genre.detail,
+                explainLang = defaultLang,
+            )
+        }
         // 4. Monograph or booklist member -> 先摸全貌
         if (materialKind.equals("MONOGRAPH", ignoreCase = true) || inBooklist) {
             return BookStudyPreference(
@@ -239,15 +249,16 @@ internal object SmartDefaultModeResolver {
                 explainLang = ExplainLanguage.ZH,
             )
         }
-        // 6. Default standalone textbook -> 逐节精读 + 细讲 + 中英对照
+        // Language determines the explanation language, not the genre.
         return BookStudyPreference(
             bookId = bookId,
             mode = BookStudyMode.READ_THROUGH,
             userLocked = false,
-            defaultReason = if (isEnglishHeavy) {
-                "英文专业教材，默认逐节精读配中英对照；想先看全书脉络可切「先摸全貌」。"
-            } else {
-                "专业教材默认逐节精读；想先看全书脉络可切「先摸全貌」。"
+            defaultReason = when {
+                materialKind.equals("TEXTBOOK", true) && isEnglishHeavy -> "英文专业教材，默认逐节精读配中英对照。"
+                materialKind.equals("TEXTBOOK", true) -> "专业教材默认逐节精读，读完一节回顾要点。"
+                isEnglishHeavy -> "按章节顺序读，遇到英文段落可以看中英对照。"
+                else -> "按章节顺序读，想先看全书脉络可切「先摸全貌」。"
             },
             detailLevel = ExplainDetailLevel.DETAILED,
             explainLang = defaultLang,
@@ -865,56 +876,36 @@ internal object StudyModeStore {
                         }
                     }
                 }
-                val liveCourse = resolveBookCourseContext(db, bookId)
-                val effectiveExamMode = courseExamOverride ?: liveCourse.isExam
-                val resolved = existing?.let { saved ->
-                    if (!saved.userLocked && courseExamOverride != null) {
-                        computeSmartDefault(
-                            db = db,
-                            bookId = bookId,
-                            fallbackTitle = fallbackTitle,
-                            fallbackPageCount = fallbackPageCount,
-                            courseExamOverride = courseExamOverride,
-                            courseExamDateOverride = courseExamDateOverride,
-                        ).copy(
-                            detailLevel = saved.detailLevel,
-                            explainLang = saved.explainLang,
-                            dailyMinutes = saved.dailyMinutes,
-                            inquiryQuestion = saved.inquiryQuestion,
-                            updatedAt = saved.updatedAt,
-                        )
-                    } else {
-                        val adjustedMode = if (
-                            !effectiveExamMode &&
-                            saved.mode == BookStudyMode.EXAM_FOCUS &&
-                            (courseExamOverride == false || !saved.userLocked)
-                        ) {
-                            BookStudyMode.READ_THROUGH
-                        } else {
-                            saved.mode
-                        }
-                        val adjustedReason = if (!effectiveExamMode && saved.defaultReason.contains("考")) {
-                            "按章节顺序读，随时可以切换学法。"
-                        } else {
-                            saved.defaultReason
-                        }
-                        saved.copy(
-                            mode = adjustedMode,
-                            defaultReason = adjustedReason,
-                            examMode = effectiveExamMode,
-                        )
-                    }
-                } ?: computeSmartDefault(
+                val saved = existing
+                if (saved != null && saved.userLocked) {
+                    val examMode = courseExamOverride ?: resolveBookCourseContext(db, bookId).isExam
+                    val examDisabled = courseExamOverride == false && saved.mode == BookStudyMode.EXAM_FOCUS
+                    val oldExamReason = saved.defaultReason.startsWith("距考试还有") || saved.defaultReason.startsWith("已关联课程备考")
+                    return@use saved.copy(
+                        mode = if (examDisabled) BookStudyMode.READ_THROUGH else saved.mode,
+                        defaultReason = if (!examMode && oldExamReason) "按章节顺序读，随时可以切换学法。" else saved.defaultReason,
+                        examMode = examMode,
+                    )
+                }
+
+                val automatic = computeSmartDefault(
                     db = db,
                     bookId = bookId,
                     fallbackTitle = fallbackTitle,
                     fallbackPageCount = fallbackPageCount,
                     courseExamOverride = courseExamOverride,
                     courseExamDateOverride = courseExamDateOverride,
-                ).also {
-                    saveInDb(db, it)
+                )
+                if (saved == null) {
+                    saveInDb(db, automatic)
+                    automatic
+                } else {
+                    automatic.copy(
+                        dailyMinutes = saved.dailyMinutes,
+                        inquiryQuestion = saved.inquiryQuestion,
+                        updatedAt = saved.updatedAt,
+                    )
                 }
-                resolved
             }
         }.getOrElse {
             BookStudyPreference(bookId = bookId, examMode = courseExamOverride ?: false)
@@ -1036,17 +1027,28 @@ internal object StudyModeStore {
         }
         var pageCount = fallbackPageCount
         var sampleText = ""
+        val bodySample = StringBuilder()
         if (BookSchemaMigration.tableExists(db, "pages")) {
-            db.prepareStatement("SELECT COUNT(*), COALESCE(MAX(text), '') FROM pages WHERE book=? AND page <= 8").use { s ->
-                s.setString(1, bookId)
-                s.executeQuery().use { r ->
-                    if (r.next()) sampleText = r.getString(2).orEmpty()
-                }
-            }
             if (pageCount <= 0) {
                 db.prepareStatement("SELECT COUNT(*) FROM pages WHERE book=?").use { s ->
                     s.setString(1, bookId)
                     s.executeQuery().use { r -> if (r.next()) pageCount = r.getInt(1) }
+                }
+            }
+            val samplePages = (1..BookReadingGenre.OPENING_PAGES) + BookReadingGenre.bodyPages(pageCount)
+            db.prepareStatement(
+                "SELECT page, substr(text, 1, ?) FROM pages WHERE book=? AND page IN (${samplePages.joinToString()}) ORDER BY page",
+            ).use { s ->
+                s.setInt(1, BookReadingGenre.SAMPLE_CHARS)
+                s.setString(2, bookId)
+                s.executeQuery().use { r ->
+                    sampleText = buildString {
+                        while (r.next()) {
+                            val page = r.getInt(1)
+                            val text = r.getString(2).orEmpty()
+                            if (page <= BookReadingGenre.OPENING_PAGES) appendLine(text) else bodySample.appendLine(text)
+                        }
+                    }
                 }
             }
         }
@@ -1107,6 +1109,7 @@ internal object StudyModeStore {
             format = format,
             pageCount = pageCount,
             sampleText = sampleText,
+            bodySample = bodySample.toString(),
             materialKind = materialKind,
             inCourse = inCourse,
             courseExamDate = examDate,

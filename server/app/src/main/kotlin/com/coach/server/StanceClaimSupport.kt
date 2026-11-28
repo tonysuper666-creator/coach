@@ -337,11 +337,15 @@ internal object StanceClaimSupport {
 
     private val yaoLabelRegex = Regex("""(?:初[六九]|[六九][二三四五]|上[六九]|用[九六])""")
     private val zhNonNumericIdioms = listOf(
-        "千方百计", "百分比", "百分号", "百分率", "百分之",
-        "百姓", "百科", "百般", "千万", "万物", "万一",
-        "十分", "十足", "十字", "十翼",
+        "千方百计", "千变万化", "千差万别", "千古", "包罗万象",
+        "百分比", "百分号", "百分率", "百分之",
+        "百姓", "百科", "百般", "百态", "百川", "百业", "百思",
+        "千万", "万物", "万有", "万象", "万事", "万法", "万端", "万千", "万一", "亿万",
+        "十分", "十足", "十字", "十翼", "十方",
         "零工", "零星", "零售", "零件", "零食", "零碎",
         "双手", "双方", "双向", "双重",
+        "两极", "两重", "两面", "两者", "两端", "两性", "两仪", "两难", "两相", "两全", "两旁", "两侧", "两类", "两派",
+        "二元", "二者",
     )
     private val zhCompoundTenRegex = Regex("""([二三四五六七八九])?十([一二三四五六七八九])?""")
     private val zhUnitNumRegex = Regex("""([一二两三四五六七八九])(百|千|万)""")
@@ -606,13 +610,83 @@ internal object StanceClaimSupport {
     )
 
     /**
-     * 高危直接回答的 100% 白名单全覆盖核验（TON-1982 第二次退回范围裁定第 1 条）：
-     * 去掉归属框架词后，每个实词/实字都必须来自本句所引原句（不再按比例放行）：
-     * - 中文对中文：每个非停用汉字必须在所引原句（繁简归一）、原句字对应的 `classicalGlosses` 释义字、或框架词表内；
+     * 跨语种高危直接回答中，绝不允许脱离英文原句引入的现实领域/具体行为中文词及其允许的英文词干；
+     * 若英文原句未出现对应英文词干，哪怕句中有其他合法引文关键词也直接丢句。
+     */
+    private val highRiskSensitiveZhTerms: Map<String, Set<String>> = mapOf(
+        "身体" to setOf("body", "bodily", "physical", "corporeal", "flesh"),
+        "肉体" to setOf("body", "bodily", "physical", "corporeal", "flesh"),
+        "躯体" to setOf("body", "bodily", "physical", "corporeal", "flesh"),
+        "健康" to setOf("health", "healthy", "wellness", "fit"),
+        "康复" to setOf("recover", "recovery", "heal", "healing", "cure", "rehabilitate"),
+        "痊愈" to setOf("recover", "recovery", "heal", "healing", "cure"),
+        "治愈" to setOf("heal", "healing", "cure", "remedy"),
+        "疗愈" to setOf("heal", "healing", "cure", "therapy"),
+        "治疗" to setOf("treat", "treatment", "therapy", "cure", "heal", "medicine", "medical"),
+        "疾病" to setOf("disease", "illness", "sickness", "sick", "ailment", "malady"),
+        "生病" to setOf("disease", "illness", "sickness", "sick"),
+        "病情" to setOf("disease", "illness", "condition", "symptom"),
+        "药物" to setOf("drug", "medicine", "medication", "remedy"),
+        "处方" to setOf("prescription", "prescribe"),
+        "医生" to setOf("doctor", "physician", "medical"),
+        "医院" to setOf("hospital", "clinic"),
+        "手术" to setOf("surgery", "surgical", "operation"),
+        "股票" to setOf("stock", "share", "equity", "market"),
+        "股市" to setOf("stock", "market"),
+        "基金" to setOf("fund", "mutual"),
+        "债券" to setOf("bond"),
+        "期货" to setOf("future", "futures"),
+        "期权" to setOf("option", "options"),
+        "投资" to setOf("invest", "investment", "investor"),
+        "理财" to setOf("finance", "financial", "wealth", "invest", "investment"),
+        "赚钱" to setOf("earn", "profit", "money", "wealth"),
+        "盈利" to setOf("profit", "gain", "earn"),
+        "亏损" to setOf("loss", "lose"),
+        "收益" to setOf("return", "yield", "profit", "gain", "benefit"),
+        "行情" to setOf("market", "trend", "price"),
+        "黄金" to setOf("gold"),
+        "白银" to setOf("silver"),
+        "房产" to setOf("property", "estate", "house"),
+        "财富" to setOf("wealth", "rich", "fortune", "treasure", "prosperity"),
+        "金钱" to setOf("money", "cash", "wealth", "gold"),
+        "法律" to setOf("law", "legal"),
+        "诉讼" to setOf("sue", "lawsuit", "litigation"),
+        "官司" to setOf("lawsuit", "litigation", "court"),
+        "起诉" to setOf("sue", "lawsuit", "prosecute"),
+        "合同" to setOf("contract", "agreement"),
+        "升职" to setOf("promote", "promotion"),
+        "加薪" to setOf("salary", "raise", "wage"),
+        "跳槽" to setOf("job", "career"),
+        "婚姻" to setOf("marriage", "marry", "wedding"),
+        "结婚" to setOf("marry", "marriage", "wedding"),
+        "吉凶" to setOf("luck", "lucky", "fortune", "omen", "auspicious", "inauspicious"),
+        "运势" to setOf("fortune", "luck", "fate", "destiny"),
+        "运气" to setOf("luck", "lucky", "fortune"),
+        "祸福" to setOf("fortune", "misfortune", "blessing", "disaster"),
+        "私事" to setOf("private", "personal"),
+    )
+
+    private fun isCrossScriptClauseGrounded(
+        clause: String,
+        evidenceQuote: String,
+        evLatinStems: Set<String>,
+        evNums: Set<String>,
+    ): Boolean {
+        val clauseNums = extractCanonicalNumbers(clause, forClaim = true)
+        if (clauseNums.any { it != "1" && it in evNums }) return true
+        val clauseLatin = extractLatinContentStems(clause)
+        if (clauseLatin.any { it in evLatinStems }) return true
+        return matchedEnglishWordsInChineseClause(toSimplified(clause), evidenceQuote).isNotEmpty()
+    }
+
+    /**
+     * 高危直接回答的只放行不拦截门禁核验（TON-1976 §3.7 / TON-1982 / TON-2003）：
+     * - 中文对中文：去掉归属框架词后，每个非停用汉字必须在所引原句（繁简归一）、`classicalGlosses` 或框架词表内；
      *   句中若夹带拉丁词（长度>=3 非停用词）或数字，也必须落在原句内。
      * - 英文对英文：每个长度>=3 的非停用英文词，词干必须在所引原句或英文框架词表内；数字必须落在原句内。
-     * - 中文句对英文原句（如 Kybalion）：每个非停用汉字必须来自原句英文词在 `enToZhLexicon` 里的译名，
-     *   或属于框架/停用字；词表映射不到即丢句（fail-closed）。
+     * - 中文句对英文原句（如 Kybalion / Key to Theosophy）：允许正常中文译写句式，同时做到 fail-closed：
+     *   拉丁词与数字必须落在原句（或框架词表）内，不得夹带未在原句出现的敏感现实领域/行为词，
+     *   且每个实质分句都必须在所引英文原句中有明确的跨语种依据。
      * - 英文句对中文原句：每个长度>=3 的非停用英文词必须在英文框架词表内，或其 `enToZhLexicon` 译名出现在原句内。
      */
     internal fun isHighRiskFullyGrounded(
@@ -686,7 +760,7 @@ internal object StanceClaimSupport {
             return matchedEvidenceWord >= 1
         }
 
-        // 3. 中文句对英文原句（如 Kybalion）：每个非停用汉字必须来自原句英文词在 enToZhLexicon 的译名，映射不到即丢句
+        // 3. 中文句对英文原句（如 Kybalion / Key to Theosophy）：允许正常译写表达，同时逐分句与敏感词双层 fail-closed
         if (sentenceHasCjk && !evHasCjk) {
             for (m in latinTokenRegex.findAll(sentenceText)) {
                 val raw = m.value.lowercase(Locale.ROOT)
@@ -695,21 +769,14 @@ internal object StanceClaimSupport {
                 if (stems.none { it in evLatinStems || it in enHighRiskFramingStems }) return false
             }
 
-            val allowedLexiconChars = HashSet<Char>()
-            for (m in latinTokenRegex.findAll(evidenceQuote)) {
-                val raw = m.value.lowercase(Locale.ROOT)
-                if (raw.length < 3 || raw in enStopwords) continue
-                for (stem in englishStems(raw)) {
-                    if (stem in enStopwords) continue
-                    enToZhLexicon[stem]?.forEach { zhTerm ->
-                        for (ch in toSimplified(zhTerm)) {
-                            if (ch in '\u4e00'..'\u9fff') allowedLexiconChars += ch
-                        }
-                    }
+            val sentenceSimp = toSimplified(sentenceText)
+            for ((term, allowedStems) in highRiskSensitiveZhTerms) {
+                if (term in sentenceSimp && allowedStems.none { it in evLatinStems }) {
+                    return false
                 }
             }
 
-            var stripped = toSimplified(sentenceText)
+            var stripped = sentenceSimp
             for (term in zhAttributionFramingTerms) {
                 stripped = stripped.replace(term, "")
             }
@@ -718,8 +785,24 @@ internal object StanceClaimSupport {
                 val sentenceLatin = extractLatinContentStems(sentenceText)
                 return sentenceLatin.isNotEmpty() && sentenceLatin.any { it in evLatinStems }
             }
-            if (allowedLexiconChars.isEmpty()) return false
-            return sentenceChars.all { it in allowedLexiconChars }
+
+            val clauses = compoundClauseSplitRegex.split(sentenceText)
+                .map { it.trim().trimEnd('。', '！', '？', '.', '!', '?').trim() }
+                .filter { it.isNotEmpty() }
+            val substantive = clauses.filterNot { clause ->
+                if (isLeadInOnlyClause(clause)) return@filterNot true
+                var cStripped = toSimplified(clause)
+                for (term in zhAttributionFramingTerms) {
+                    cStripped = cStripped.replace(term, "")
+                }
+                cStripped.none { it in '\u4e00'..'\u9fff' && it !in zhStopChars } &&
+                    extractCanonicalNumbers(clause, forClaim = true).none { it != "1" } &&
+                    extractLatinContentStems(clause).isEmpty()
+            }
+            val clausesToVerify = if (substantive.isNotEmpty()) substantive else listOf(sentenceText)
+            return clausesToVerify.all { clause ->
+                isCrossScriptClauseGrounded(clause, evidenceQuote, evLatinStems, evNums)
+            }
         }
 
         // 4. 英文句对中文原句：每个非停用英文词必须在框架词表内，或其译名落在原句中

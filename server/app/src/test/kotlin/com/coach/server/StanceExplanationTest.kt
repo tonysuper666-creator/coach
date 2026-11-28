@@ -41,12 +41,23 @@ import kotlin.test.assertTrue
  */
 class StanceExplanationTest {
 
-    private class Harness : AutoCloseable {
+    private class Harness(
+        enableSemanticVerify: Boolean = false,
+        verifyTimeoutMs: Long = 15_000L,
+        val verifyLogs: MutableList<String> = mutableListOf(),
+    ) : AutoCloseable {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val store = LedgerStore(Files.createTempDirectory("stance-reader-"))
         val actor = LedgerActor(scope, store)
         val stub = StubTutor()
-        val reader = ReaderExplanation(actor, BridgeClient(BridgeConfig(stub.baseUrl)), readSources = { pack, _ -> pack })
+        val reader = ReaderExplanation(
+            actor,
+            BridgeClient(BridgeConfig(stub.baseUrl)),
+            readSources = { pack, _ -> pack },
+            enableStanceSemanticVerify = enableSemanticVerify,
+            stanceSemanticVerifyTimeoutMs = verifyTimeoutMs,
+            onStanceVerifyLog = verifyLogs::add,
+        )
         override fun close() {
             runBlocking { actor.close() }
             scope.cancel()
@@ -1159,5 +1170,158 @@ class StanceExplanationTest {
         }
         assertFalse(progress.invalid, "Stance stream with null boundary must not fail: ${progress.invalidReason}")
         assertTrue(sawProgress)
+    }
+
+    /**
+     * TON-2009 单测（合成文本）：
+     * 1. 提示词覆盖施受方向保持与禁止自造因果约束；
+     * 2. 语义复核调用对「施受颠倒（相反）」直接丢句、对「添加因果（部分）」保留并计数写日志，
+     *    且日志只包含原因码和已核验 anchor 编号，绝不泄露原文或陈述内容。
+     */
+    @Test
+    fun stanceSemanticVerifyDropsReversalLogsPartialAndCoversPromptConstraints() = runBlocking {
+        val bookHash = "5".repeat(64)
+        val canaryQuote1 = "青石不受风雨所改，仍立于谷中。"
+        val canaryQuote2 = "山泉清澈，溪水甘甜。"
+        val pages = listOf(
+            SourcePage("$bookHash:p1:0", 1, canaryQuote1),
+            SourcePage("$bookHash:p1:40", 1, canaryQuote2),
+        )
+        val pack = StanceSourcePack.fromSourcePack(SourcePack(pages), BookStance.KNOWLEDGE)
+        val prompt = buildStanceSystemPrompt(
+            spec = StanceRequestSpec(BookStance.KNOWLEDGE, emptySet(), null, null),
+            kind = "ask",
+            lesson = false,
+            hasSectionContext = false,
+            pack = pack,
+            effectiveReadThroughPage = null,
+            strictSinglePageOnly = false,
+            contextSection = "",
+            historySection = "",
+        )
+        assertTrue(prompt.contains("施受关系"), "提示词必须覆盖施受方向约束")
+        assertTrue(prompt.contains("因为、所以、使、导致、从而"), "提示词必须覆盖禁止自造因果约束")
+
+        // 默认构造的 ReaderExplanation 必须开启语义复核
+        Harness(enableSemanticVerify = true).use { h ->
+            assertTrue(ReaderExplanation(h.actor, BridgeClient(BridgeConfig(h.stub.baseUrl))).enableStanceSemanticVerify)
+            val generationJson = """
+                {
+                  "paragraphs": [{
+                    "layer": "book",
+                    "sentences": [
+                      {"text": "青石不被风雨改变，依然立在山谷中。", "anchors": ["S1"], "quote": "$canaryQuote1"},
+                      {"text": "青石不去改变风雨。", "anchors": ["S1"], "quote": "$canaryQuote1"},
+                      {"text": "因为山泉清澈，所以溪水甘甜。", "anchors": ["S2"], "quote": "$canaryQuote2"}
+                    ]
+                  }],
+                  "boundary": null
+                }
+            """.trimIndent()
+            val verifyJson = """
+                {"verdicts":[{"index":1,"verdict":"一致"},{"index":2,"verdict":"相反"},{"index":3,"verdict":"部分"}]}
+            """.trimIndent()
+            h.stub.stream(1, generationJson, StubTutor.terminal("complete"), StubTutor.DONE)
+            h.stub.completion(verifyJson)
+
+            val reply = h.reader.explain(
+                device = "d",
+                course = "library",
+                input = json(
+                    "requestId" to "aa2009",
+                    "kind" to "ask",
+                    "question" to "这段在讲什么？",
+                    "stance" to "knowledge",
+                    "sectionContext" to json("location" to "合成章"),
+                ),
+                quote = "青石不受风雨所改",
+                pages = pages,
+                scope = VisibleScope.learner(),
+            )
+            assertEquals(2, h.stub.requests, "带 stance 且有本书句时应执行一次生成加一次复核")
+            val layers = reply.getValue("layers").jsonArray
+            val sents = layers.single().jsonObject.getValue("sentences").jsonArray
+            assertEquals(2, sents.size, "施受颠倒句必须丢弃，一致句与部分句保留")
+            assertEquals("青石不被风雨改变，依然立在山谷中。", sents[0].jsonObject.str("text"))
+            assertEquals("因为山泉清澈，所以溪水甘甜。", sents[1].jsonObject.str("text"))
+            val gate = reply.getValue("gate").jsonObject
+            assertEquals(1, gate.getValue("droppedSentences").jsonPrimitive.int)
+            assertEquals(1, gate.getValue("partialSentences").jsonPrimitive.int)
+            assertEquals(
+                listOf(
+                    "COACH stance.verify stance=knowledge verdict=CONTRADICT anchors=S1",
+                    "COACH stance.verify stance=knowledge verdict=PARTIAL anchors=S2",
+                ),
+                h.verifyLogs,
+            )
+            assertTrue(h.verifyLogs.none { "青石" in it || "山泉" in it || "风雨" in it }, "复核日志绝不能包含原文或回答内容")
+        }
+    }
+
+    /**
+     * TON-2009 健壮性与旧路径隔离单测：
+     * 1. 复核失败（HTTP 500）或超时时，按原结果返回，不阻断回答；
+     * 2. 不带 stance 的旧路径即使在开启语义复核时也不会触发第二次模型调用。
+     */
+    @Test
+    fun stanceSemanticVerifyFailsOpenOnErrorTimeoutAndSkipsLegacyRequests() = runBlocking {
+        val bookHash = "6".repeat(64)
+        val pages = listOf(SourcePage("$bookHash:p1:0", 1, "Synthetic pears grow in the orchard every autumn."))
+        val generationJson = """
+            {"paragraphs":[{"layer":"book","sentences":[{"text":"梨树每年秋天在果园结果。","anchors":["S1"],"quote":"Synthetic pears grow in the orchard"}]}],"boundary":null}
+        """.trimIndent()
+
+        // 1. 复核 HTTP 500 -> 回退原结果
+        Harness(enableSemanticVerify = true).use { h ->
+            h.stub.stream(1, generationJson, StubTutor.terminal("complete"), StubTutor.DONE)
+            h.stub.httpError(500)
+            val reply = h.reader.explain(
+                device = "d",
+                course = "library",
+                input = json("requestId" to "aa2010", "kind" to "explain", "stance" to "knowledge"),
+                quote = "Synthetic pears",
+                pages = pages,
+                scope = VisibleScope.learner(),
+            )
+            assertEquals(2, h.stub.requests)
+            val sents = reply.getValue("layers").jsonArray.single().jsonObject.getValue("sentences").jsonArray
+            assertEquals(1, sents.size)
+            assertEquals("梨树每年秋天在果园结果。", sents.single().jsonObject.str("text"))
+            assertEquals(0, reply.getValue("gate").jsonObject.getValue("droppedSentences").jsonPrimitive.int)
+        }
+
+        // 2. 复核超时 -> 回退原结果，不阻断回答
+        Harness(enableSemanticVerify = true, verifyTimeoutMs = 200L).use { h ->
+            h.stub.stream(1, generationJson, StubTutor.terminal("complete"), StubTutor.DONE)
+            h.stub.stream(1_500L, """{"verdicts":[{"index":1,"verdict":"相反"}]}""", StubTutor.terminal("complete"), StubTutor.DONE)
+            val reply = h.reader.explain(
+                device = "d",
+                course = "library",
+                input = json("requestId" to "aa2011", "kind" to "explain", "stance" to "knowledge"),
+                quote = "Synthetic pears",
+                pages = pages,
+                scope = VisibleScope.learner(),
+            )
+            val sents = reply.getValue("layers").jsonArray.single().jsonObject.getValue("sentences").jsonArray
+            assertEquals(1, sents.size, "复核超时必须保留原结果")
+            assertEquals("梨树每年秋天在果园结果。", sents.single().jsonObject.str("text"))
+        }
+
+        // 3. 不带 stance 的旧路径绝不触发复核调用
+        Harness(enableSemanticVerify = true).use { h ->
+            val legacyModel = """{"paragraphs":[{"text":"“Synthetic pears”长在果园里。","anchors":["S1"]}]}"""
+            h.stub.stream(1, legacyModel, StubTutor.terminal("complete"), StubTutor.DONE)
+            val reply = h.reader.explain(
+                device = "d",
+                course = "library",
+                input = json("requestId" to "aa2012", "kind" to "explain"),
+                quote = "Synthetic pears",
+                pages = pages,
+                scope = VisibleScope.learner(),
+            )
+            assertEquals(1, h.stub.requests, "旧路径不得调用语义复核")
+            assertNull(reply["stance"])
+            assertTrue(reply.str("text").contains("Synthetic pears"))
+        }
     }
 }

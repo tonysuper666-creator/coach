@@ -200,7 +200,6 @@ internal object StanceClaimSupport {
         '处' to listOf("处", "居处", "停留", "身处"),
         '恶' to listOf("厌恶", "讨厌", "嫌弃"),
         '几' to listOf("接近", "近似"),
-        '曰' to listOf("说", "讲", "指出"),
         '子' to listOf("孔子", "先生"),
         '复' to listOf("复", "又", "按语"),
         '造' to listOf("形", "具体", "塑造"),

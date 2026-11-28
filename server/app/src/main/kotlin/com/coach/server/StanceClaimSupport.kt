@@ -869,6 +869,62 @@ internal object StanceClaimSupport {
         return matchedEvidenceWord >= 1
     }
 
+    /**
+     * TON-2003 范围裁定：高危中文句对英文原句、逐字白名单核不过时，是否可以「只出原句、保留出处」。
+     *
+     * 中文释义的措辞千变万化（多一个「共」字就可能核不过），逐字词表无法穷尽；与其丢掉已核准的原句出处，
+     * 不如不显示这句无法核实的中文释义，改为直接显示所引英文原句并保留出处（由调用方替换句子文本）。
+     * 放行条件（全部满足，否则整句连同出处丢弃）：
+     * - 句中拉丁词、阿拉伯数字都落在原句内；不含原句没有对应英文词的敏感现实领域词；
+     * - 每个实质分句至少有一个非数字的原句英文实词（经词表译名或直接拉丁词干）命中，
+     *   只靠数字（如 Seven ↔ 七）沾边不算，防「乌鸦由七种宝石组成」这类错引借数字挂上出处。
+     */
+    internal fun highRiskCrossScriptQuoteOnlyAllowed(
+        sentenceText: String,
+        citations: List<CheckedStanceCitation>,
+        zhAttributionFramingTerms: List<String>,
+    ): Boolean {
+        if (citations.isEmpty()) return false
+        val evidenceQuote = citations.joinToString(" ") { it.quote }.trim()
+        if (evidenceQuote.isEmpty() || !hasCjk(sentenceText) || hasCjk(evidenceQuote)) return false
+
+        val evLatinStems = extractLatinContentStems(evidenceQuote)
+        val evNums = extractCanonicalNumbers(evidenceQuote)
+        for (m in digitTokenRegex.findAll(sentenceText)) {
+            if (m.value.removeSuffix("%") !in evNums) return false
+        }
+        for (m in latinTokenRegex.findAll(sentenceText)) {
+            val raw = m.value.lowercase(Locale.ROOT)
+            if (raw.length < 3 || raw in enStopwords) continue
+            val stems = englishStems(raw).filter { it !in enStopwords }
+            if (stems.none { it in evLatinStems || it in enHighRiskFramingStems }) return false
+        }
+        val sentenceSimp = toSimplified(sentenceText)
+        for ((term, allowedStems) in highRiskSensitiveZhTerms) {
+            if (term in sentenceSimp && allowedStems.none { it in evLatinStems }) return false
+        }
+
+        // 原句中的非数字英文实词（数字词如 seven 不能单独充当锚点）
+        val nonNumericEvidence = latinTokenRegex.findAll(evidenceQuote)
+            .map { it.value }
+            .filter { word -> extractCanonicalNumbers(word).isEmpty() }
+            .joinToString(" ")
+        val nonNumericEvStems = extractLatinContentStems(nonNumericEvidence)
+
+        val clauses = compoundClauseSplitRegex.split(sentenceText)
+            .map { it.trim().trimEnd('。', '！', '？', '.', '!', '?').trim() }
+            .filter { it.isNotEmpty() && !isLeadInOnlyClause(it) }
+        if (clauses.isEmpty()) return false
+        return clauses.all { clause ->
+            var clauseSimp = toSimplified(clause)
+            for (term in zhAttributionFramingTerms) {
+                clauseSimp = clauseSimp.replace(term, "")
+            }
+            extractLatinContentStems(clause).any { it in nonNumericEvStems } ||
+                matchedEnglishWordsInChineseClause(clauseSimp, nonNumericEvidence).isNotEmpty()
+        }
+    }
+
     private fun checkChineseClaimAgainstEnglishEvidence(claimSimp: String, englishText: String): Boolean {
         val rawWords = latinTokenRegex.findAll(englishText)
             .map { it.value.lowercase(Locale.ROOT) }

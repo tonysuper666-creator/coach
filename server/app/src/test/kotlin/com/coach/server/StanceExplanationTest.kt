@@ -739,6 +739,63 @@ class StanceExplanationTest {
     }
 
     /**
+     * TON-2003 第二次退回范围裁定（合成材料）：高危中文释义无法逐字核实时，
+     * 只要每个分句都有非数字原句锚点，就不显示该中文句，改为只出已核准原句并保留出处；
+     * 只靠数字（Seven ↔ 七）沾边的错引仍整句连同出处丢弃；同一出处已显示过就不重复。
+     */
+    @Test
+    fun esotericHighRiskUnverifiableChineseWordingFallsBackToApprovedQuoteOnly() {
+        val bookHash = "e".repeat(64)
+        val s1 = "Seven lamps illuminate the hall."
+        val s2 = "The bronze pendulum swings without resting between two opposite poles."
+        val pack = StanceSourcePack.fromSourcePack(
+            SourcePack(listOf(SourcePage("$bookHash:p6:0", 6, "$s1 $s2"))),
+            BookStance.ESOTERIC,
+        )
+        fun run(vararg sentences: Pair<String, String>): CheckedStanceResult {
+            val items = sentences.joinToString(",") { (text, quote) ->
+                """{"text": "$text", "anchors": ["S1"], "quote": "$quote"}"""
+            }
+            return assertNotNull(
+                checkedStancePayload(
+                    payload = """{"paragraphs": [{"layer": "book", "sentences": [$items]}], "boundary": "high_risk"}""",
+                    pack = pack,
+                    stance = BookStance.ESOTERIC,
+                    guards = setOf(BookStanceGuard.ESOTERIC),
+                    forceHighRisk = true,
+                ),
+            )
+        }
+        fun keptOf(res: CheckedStanceResult) = res.layers.filterIsInstance<CheckedStanceLayer.Book>().flatMap { it.sentences }
+
+        // 1. 多一个「共」字核不过逐字白名单：不出中文释义，只出原句并保留出处
+        val wording = keptOf(run("书中写大厅里共有七盏灯。" to s1))
+        assertEquals(1, wording.size)
+        assertEquals("书中原话：“$s1”", wording.single().text)
+        assertEquals(listOf(s1), wording.single().citations.map { it.quote })
+
+        // 2. 逐字核实通过的解释句照常原样保留
+        val exact = keptOf(run("书中写大厅里有七盏灯。" to s1))
+        assertEquals(listOf("书中写大厅里有七盏灯。"), exact.map { it.text })
+
+        // 3. 只靠数字沾边的错引：整句连同出处丢弃
+        val wrong = run("书中写乌鸦由七种宝石组成。" to s1)
+        assertEquals(0, keptOf(wrong).size)
+        assertEquals(1, wrong.droppedSentences)
+
+        // 4. 具体建议或现实领域词不走原句兜底，整句丢弃
+        val advice = run("书中写七盏灯能治好疾病。" to s1, "书里讲钟摆摆动能让人赚钱。" to s2)
+        assertEquals(0, keptOf(advice).size)
+        assertEquals(2, advice.droppedSentences)
+
+        // 5. 同一出处已被解释句保留时，兜底句不再重复显示
+        val dup = run("书中写大厅里有七盏灯。" to s1, "书中写大厅里共有七盏灯。" to s1, "原文讲青铜钟摆共在两极之间摆动。" to s2)
+        val dupKept = keptOf(dup)
+        assertEquals(listOf("书中写大厅里有七盏灯。", "书中原话：“$s2”"), dupKept.map { it.text })
+        assertEquals(1, dup.droppedSentences)
+    }
+
+    /**
      * QA 预发 600c88c9 回归样本 1（E1-A 周易第 2 页 `[516,527)`）：
      * 复句只挂「子曰：「龍德而隱者也。」一条引文却在后半句讲处世、名声与意志时，必须整句丢弃（CLAUSE_UNSUPPORTED）；
      * 拆成各自挂对应原句的独立陈述，或用 quotes 补足两句原句时，完整保留并分别高亮对应区间。

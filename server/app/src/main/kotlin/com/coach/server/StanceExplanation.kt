@@ -480,6 +480,40 @@ internal object EsotericHighRiskSentenceFilter {
         // 3. 100% 白名单全覆盖核验：去掉归属框架词后，每个实词/实字都必须来自所引原句（或固定释义/词表）
         return StanceClaimSupport.isHighRiskFullyGrounded(text, citations, zhAttributionFramingTerms)
     }
+
+    enum class Verdict { KEEP, QUOTE_ONLY, DROP }
+
+    /**
+     * 单书高危直接回答的逐句裁定（TON-2003 范围裁定）：
+     * - KEEP：整句通过 [isPureBookExplanation]，原样保留中文解释和出处；
+     * - QUOTE_ONLY：中文句对英文原句，归属与禁区检查都过、只是中文措辞无法逐字核实，
+     *   且每个分句都有非数字原句锚点——不显示这句中文，改为只显示已核准的原句并保留出处；
+     * - DROP：其余一律整句连同出处丢弃。
+     */
+    fun verdict(
+        rawSentence: String,
+        citations: List<CheckedStanceCitation>,
+    ): Verdict {
+        if (isPureBookExplanation(rawSentence, citations)) return Verdict.KEEP
+        val text = rawSentence.trim()
+        if (text.isEmpty() || citations.isEmpty()) return Verdict.DROP
+        val evidenceQuote = citations.joinToString(" ") { it.quote }.trim()
+        if (evidenceQuote.isEmpty()) return Verdict.DROP
+        val textSimp = StanceClaimSupport.toSimplified(text)
+        val hasZhAttribution = zhBookAttributionSubjects.any { it in textSimp } &&
+            zhBookAttributionPredicates.any { it in textSimp }
+        if (!hasZhAttribution) return Verdict.DROP
+        if (containsForbiddenHighRiskContent(textSimp, StanceClaimSupport.toSimplified(evidenceQuote))) return Verdict.DROP
+        return if (StanceClaimSupport.highRiskCrossScriptQuoteOnlyAllowed(text, citations, zhAttributionFramingTerms)) {
+            Verdict.QUOTE_ONLY
+        } else {
+            Verdict.DROP
+        }
+    }
+
+    /** QUOTE_ONLY 句的显示文本：只出已核准的原句，不出无法核实的中文释义。 */
+    fun quoteOnlyText(citations: List<CheckedStanceCitation>): String =
+        "书中原话：“" + citations.joinToString(" ") { it.quote.trim().replace(Regex("""\s+"""), " ") } + "”"
 }
 
 internal fun buildStanceSystemPrompt(
@@ -1164,6 +1198,7 @@ internal fun checkedStancePayload(
     val layersOut = mutableListOf<CheckedStanceLayer>()
     var droppedSentences = 0
     var outOfRange = 0
+    val emittedCitationSpans = HashSet<Triple<String, Int, Int>>()
 
     for (rawPara in paragraphs) {
         val para = rawPara as? JsonObject ?: return reject(ReaderFormatReason.PARAGRAPH_FIELDS)
@@ -1219,7 +1254,7 @@ internal fun checkedStancePayload(
                 val rawSentences = para["sentences"] as? JsonArray ?: return reject(ReaderFormatReason.PARAGRAPH_FIELDS)
                 val nonNullKeys = para.entries.filter { it.value !is JsonNull }.map { it.key }.toSet()
                 if (!nonNullKeys.all { it in setOf("layer", "sentences") }) return reject(ReaderFormatReason.PARAGRAPH_FIELDS)
-                val keptLabeled = mutableListOf<Pair<String, CheckedStanceSentence>>()
+                val keptLabeled = mutableListOf<Triple<String, CheckedStanceSentence, Boolean>>()
 
                 for (rawSent in rawSentences) {
                     val sentObj = rawSent as? JsonObject
@@ -1394,11 +1429,23 @@ internal fun checkedStancePayload(
                         continue
                     }
 
-                    // 规则 7（TON-1982）：高危直接回答逐句与逐分句核对引文，丢弃具体建议、现实操作或无法判定句（即使出处有效）
-                    if (isHighRisk && !EsotericHighRiskSentenceFilter.isPureBookExplanation(text, citations)) {
-                        logDrop("HIGH_RISK_ADVICE", anchorIds)
-                        droppedSentences++
-                        continue
+                    // 规则 7（TON-1982）：高危直接回答逐句与逐分句核对引文，丢弃具体建议、现实操作或无法判定句（即使出处有效）。
+                    // TON-2003：中文释义无法逐字核实、但每个分句都有非数字原句锚点时，只出已核准原句并保留出处。
+                    var displayText = text
+                    var quoteOnly = false
+                    if (isHighRisk) {
+                        when (EsotericHighRiskSentenceFilter.verdict(text, citations)) {
+                            EsotericHighRiskSentenceFilter.Verdict.KEEP -> Unit
+                            EsotericHighRiskSentenceFilter.Verdict.QUOTE_ONLY -> {
+                                displayText = EsotericHighRiskSentenceFilter.quoteOnlyText(citations)
+                                quoteOnly = true
+                            }
+                            EsotericHighRiskSentenceFilter.Verdict.DROP -> {
+                                logDrop("HIGH_RISK_ADVICE", anchorIds)
+                                droppedSentences++
+                                continue
+                            }
+                        }
                     }
 
                     // 层标签全部由程序按立场与出处块决定，不由模型决定（§2）
@@ -1414,11 +1461,29 @@ internal fun checkedStancePayload(
                             }
                         }
                     }
-                    keptLabeled += label to CheckedStanceSentence(text, citations, anchorIds)
+                    keptLabeled += Triple(label, CheckedStanceSentence(displayText, citations, anchorIds), quoteOnly)
                 }
 
+                // TON-2003：只出原句的句子，若其出处已被本段保留的解释句或前面已显示的句子覆盖，就不再重复显示
+                fun spanKey(c: CheckedStanceCitation) = Triple(c.docId, c.startUtf16, c.endUtf16)
+                val keptSpans = keptLabeled.filter { !it.third }.flatMap { it.second.citations }.map(::spanKey).toMutableSet()
+                keptSpans += emittedCitationSpans
+                val deduped = keptLabeled.filter { (_, sentence, isQuoteOnly) ->
+                    if (!isQuoteOnly) return@filter true
+                    val spans = sentence.citations.map(::spanKey)
+                    if (keptSpans.containsAll(spans)) {
+                        logDrop("HIGH_RISK_QUOTE_DUP", emptyList())
+                        droppedSentences++
+                        false
+                    } else {
+                        keptSpans += spans
+                        true
+                    }
+                }
+                deduped.forEach { (_, sentence, _) -> sentence.citations.mapTo(emittedCitationSpans, ::spanKey) }
+
                 // 相邻、标签相同的「本书」句子合成一块显示，每句仍自带出处
-                for ((label, sentence) in keptLabeled) {
+                for ((label, sentence, _) in deduped) {
                     val prev = layersOut.lastOrNull()
                     if (prev is CheckedStanceLayer.Book && prev.label == label) {
                         layersOut[layersOut.lastIndex] = prev.copy(sentences = prev.sentences + sentence)

@@ -895,7 +895,7 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
                         )
                     }
                 }
-                val finalBook = runOcrLoop(book.id, control, deleteOnEmptyFailure = !result.alreadyExisted)
+                val finalBook = runOcrLoop(book.id, control)
                 control.check()
                 enqueueAndSyncCompletedImport(finalBook, initiatingAccountKey) { control.isCancelled() }
             } catch (_: BookImportCancelled) {
@@ -947,7 +947,7 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
                             ),
                         )
                     }
-                    val finalBook = runOcrLoop(bookId, control, deleteOnEmptyFailure = false)
+                    val finalBook = runOcrLoop(bookId, control)
                     control.check()
                     enqueueAndSyncCompletedImport(finalBook, initiatingAccountKey ?: fallbackAccountKey) { control.isCancelled() }
                 }
@@ -973,7 +973,7 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
         return job
     }
 
-    private suspend fun runOcrLoop(bookId: String, control: BookImportControl, deleteOnEmptyFailure: Boolean): Textbook {
+    private suspend fun runOcrLoop(bookId: String, control: BookImportControl): Textbook {
         var finalBook = library.resumeBookOcr(bookId, control) { updatedBook, progress ->
             val remainingPending = updatedBook.pages.count { it.ocrPending }
             mutable.update { current ->

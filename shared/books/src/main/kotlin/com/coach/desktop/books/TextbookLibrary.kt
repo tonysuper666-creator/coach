@@ -67,6 +67,9 @@ internal class TextbookLibrary(
     private val extractBook: ((Path, String, String, BookOcr, BookImportControl) -> ExtractedBook)? = null,
     internal val maxImportBytes: Long = MAX_BOOK_IMPORT_BYTES,
 ) {
+    // The shelf and the controller share the coordinator for this library's lifetime.
+    @Volatile internal var uploadCoordinator: UnifiedBookUploadCoordinator? = null
+
     private val reviewStore = TextbookReviewStore(
         today = { LocalDate.now(clock).toEpochDay() },
         nowMs = { clock.millis() },
@@ -2217,6 +2220,7 @@ internal class TextbookLibrary(
         require(initial.format == "pdf") { "这份教材不支持后台文字识别。" }
         // Reopen the PDF in 25-page batches so PDFBox internal caches stay bounded on 250+ page books.
         val file = sourceFile.toFile()
+        var firstRecognitionFailure: Exception? = null
         for (batch in pending.chunked(25)) {
             control.check()
             try {
@@ -2241,7 +2245,8 @@ internal class TextbookLibrary(
                             PdfPageTextExtraction.recognizeScan(file, pdf, pageNumber, ocr, control)
                         } catch (c: java.util.concurrent.CancellationException) {
                             throw c
-                        } catch (_: Exception) {
+                        } catch (failure: Exception) {
+                            if (firstRecognitionFailure == null) firstRecognitionFailure = failure
                             null
                         }
                         if (recognized == null) {
@@ -2276,7 +2281,7 @@ internal class TextbookLibrary(
                         onPageUpdated(book(initial.id), progress)
                     }
                 }
-            } catch (e: BookImportCancelled) {
+            } catch (e: java.util.concurrent.CancellationException) {
                 throw e
             } catch (e: IllegalArgumentException) {
                 throw e
@@ -2284,7 +2289,14 @@ internal class TextbookLibrary(
                 throw IllegalArgumentException("原文件已丢失或损坏，请重新导入《${initial.title}》。", e)
             }
         }
+        control.check()
         val recognized = book(initial.id)
+        val failure = firstRecognitionFailure
+        if (failure != null && recognized.pages.none { it.ocr }) {
+            val message = failure.message.takeIf { failure is IllegalArgumentException && ReadableText.readsAsChinese(it) }
+                ?: "扫描页文字识别失败，请检查 PDF 是否完整，然后重试。"
+            throw IllegalArgumentException(message, failure)
+        }
         // The initial PDF plan may have seen blank pages. Publish the rebuilt TOC with the
         // completed OCR text for both synchronous imports and background imports.
         return if (recognized.pages.any { it.ocr } && !recognized.hasPendingOcr) {

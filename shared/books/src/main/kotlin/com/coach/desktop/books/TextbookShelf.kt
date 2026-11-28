@@ -195,7 +195,7 @@ internal fun LibraryHome(
     val rightScroll = rememberScrollState()
     val density = LocalDensity.current
     var sheetOriginLeftDp by remember { mutableStateOf<Float?>(null) }
-    val cloudCoordinator = remember(library) { library?.let(UnifiedBookCloudBridge::forLibrary) }
+    val cloudCoordinator = library?.uploadCoordinator
     val remoteBooks by (cloudCoordinator?.remoteShelfBooks?.collectAsState() ?: remember { mutableStateOf(emptyList()) })
     val restoringShelfBookId by (cloudCoordinator?.restoringShelfBookId?.collectAsState() ?: remember { mutableStateOf<String?>(null) })
     val restoreProgressPct by (cloudCoordinator?.restoreProgressPct?.collectAsState() ?: remember { mutableStateOf(0) })

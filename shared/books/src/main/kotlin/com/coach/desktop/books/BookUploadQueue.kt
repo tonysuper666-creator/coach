@@ -16,7 +16,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.sql.Connection
-import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 internal enum class BookUploadState {
@@ -762,18 +761,6 @@ internal object BookUploadQueueStore {
     }
 }
 
-internal object UnifiedBookCloudBridge {
-    private val lock = Any()
-    private val coordinators = WeakHashMap<TextbookLibrary, UnifiedBookUploadCoordinator>()
-
-    fun register(library: TextbookLibrary, coordinator: UnifiedBookUploadCoordinator) {
-        synchronized(lock) { coordinators[library] = coordinator }
-    }
-
-    fun forLibrary(library: TextbookLibrary): UnifiedBookUploadCoordinator? =
-        synchronized(lock) { coordinators[library] }
-}
-
 /**
  * Coordinates the persistent per-account unified upload, unbind, and cloud shelf pullback queue
  * without ever blocking local reading.
@@ -809,7 +796,7 @@ internal class UnifiedBookUploadCoordinator(
     @Volatile internal var beforeRestoreCommitForTest: (suspend (RemoteShelfBook, String) -> Unit)? = null
 
     init {
-        UnifiedBookCloudBridge.register(library, this)
+        library.uploadCoordinator = this
     }
 
     internal fun currentAccountKey(): String? = lastAccountKey

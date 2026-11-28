@@ -12,10 +12,10 @@ internal object LiteraturePassages {
     private val coursepackCoverHeader = Regex("""(?im)^(?:book\s+title|book\s+author(?:\(s\))?|pub\.?\s*year|isbn|publisher|course\s+code|reading\s+list)\s*:""")
     private val note = Regex("""^(?:\[\d{1,3}]|\d{1,3}[.)]|[*†‡])\s+\S""")
     private val bottomBareNote = Regex("""^\d{1,3}\s+[A-Z\p{IsHan}]""")
-    private val bibliography = Regex("""(?i)^(?:\d+(?:\.\d+)*\.?\s+|[IVX]+\.?\s+)?(?:references|bibliography|works cited|endnotes|notes and references|参考文献|尾注)\s*[:：]?$""")
+    private val bibliography = Regex("""(?i)^(?:#{1,6}\s+)?(?:\d+(?:\.\d+)*\.?\s+|[IVX]+\.?\s+)?(?:references|bibliography|works cited|endnotes|notes and references|参考文献|尾注)\s*[:：]?$""")
     // Shared with sectioning (TON-1898): a notes heading, not a sentence that merely mentions notes.
     private val notesBoundary = Regex(
-        """(?i)^(?:endnotes?|footnotes?|notes(?:\s+to\s+(?:pages?|chapters?|the\s+text))?|参考文献|尾注|注释)\s*[:：]?$""",
+        """(?i)^(?:#{1,6}\s+)?(?:endnotes?|footnotes?|notes(?:\s+to\s+(?:pages?|chapters?|the\s+text))?|参考文献|尾注|注释)\s*[:：]?$""",
     )
     private val bareNoteNumber = Regex("""^\d{1,3}[.)]?$""")
     private val leadingNote = Regex("""^\s*\d{1,3}(?=\s+\p{Lu}|\p{Lu})""")

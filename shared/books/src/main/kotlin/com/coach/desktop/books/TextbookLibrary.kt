@@ -2127,7 +2127,7 @@ internal class TextbookLibrary(
                 bookId = source.id,
                 storedTitle = source.title,
                 sourceFilename = sourceFilename(bookId),
-                firstPagesText = epubPages.take(2).map { it.text },
+                firstPagesText = source.pages.take(2).map { it.text }.ifEmpty { epubPages.take(2).map { it.text } },
             )
             return source.copy(pages = epubPages, literatureMeta = epubMeta)
         }

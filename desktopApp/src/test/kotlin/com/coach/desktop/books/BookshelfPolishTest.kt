@@ -35,7 +35,9 @@ class BookshelfPolishTest {
                         CoachTheme(dark) {
                             Surface(Modifier.fillMaxSize(), color = com.coach.ui.theme.CoachTheme.colors.bgCanvas) {
                                 LibraryHome(ui, onImport = { actions += "import" }, onSelect = { selected = it },
-                                    onRead = { actions += "read" }, onNewCourse = { actions += "course" },
+                                    onRead = { actions += "read" },
+                                    // On Windows the focus slot is the TodayCard (801d24a4), whose 「继续」 opens the focus book.
+                                    onOpenBook = { id -> actions += "read"; selected = id }, onNewCourse = { actions += "course" },
                                     onNewBooklist = { actions += "booklist" })
                             }
                         }

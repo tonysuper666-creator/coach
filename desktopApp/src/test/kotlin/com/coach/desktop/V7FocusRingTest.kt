@@ -103,7 +103,10 @@ class V7FocusRingTest {
             for (mode in listOf("light", "dark")) {
                 System.setProperty("coach.windows.theme", mode)
                 val controller = TextbookController(TextbookLibrary(Files.createTempDirectory("coach-focus-")))
-                runSkikoComposeUiTest(size = Size(1200f, 800f), density = Density(scale)) {
+                // The empty Windows home (今天 card, empty state, three route cards) is taller than 800 px. Tabbing from
+                // 「导入文件」 to the first route card scrolls the page, so use a window tall enough that nothing scrolls
+                // and the region around the button can be compared pixel for pixel.
+                runSkikoComposeUiTest(size = Size(1200f, 1100f), density = Density(scale)) {
                     // Pin the OS theme too: 书架 still nests a system-following CoachTheme (reported separately).
                     setContent {
                         CompositionLocalProvider(LocalSystemTheme provides if (mode == "dark") SystemTheme.Dark else SystemTheme.Light) {

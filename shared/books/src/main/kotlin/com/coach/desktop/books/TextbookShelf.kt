@@ -3,6 +3,7 @@ package com.coach.desktop.books
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -560,7 +561,10 @@ internal fun LibraryHome(
                         }
                     }
                     // 3. 课程卡片组
-                    if (courses.isNotEmpty()) {
+                    if (courses.size >= 2) {
+                        // 两门以上课程收成一行，书架和「继续」留在第一屏；点一门课照旧进课程页。
+                        HomeCourseStrip(courses, enabled = !ui.busy, onOpen = onOpenCollection)
+                    } else if (courses.isNotEmpty()) {
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(CoachV7.Space.s2)) {
                             Text(
                                 "课程",
@@ -716,6 +720,57 @@ private fun EmptyRouteCard(
     ) {
         Text(title, style = MaterialTheme.typography.titleMedium, color = colors.fgPrimary)
         CoachCardMeta(meta)
+    }
+}
+
+/** 课程一行：左边「课程」标签，后面每门课一个小条（课名 + 考试日），放不下就横向滚动。 */
+@Composable
+private fun HomeCourseStrip(
+    courses: List<CollectionSummary>,
+    enabled: Boolean,
+    onOpen: (CollectionSummary) -> Unit,
+) {
+    val colors = CoachTheme.colors
+    val shape = RoundedCornerShape(CoachV7.Radius.m)
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("home-course-strip"),
+        horizontalArrangement = Arrangement.spacedBy(CoachV7.Space.s2),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "课程",
+            style = MaterialTheme.typography.labelLarge,
+            color = colors.fgSecondary,
+            modifier = Modifier.padding(horizontal = 4.dp).testTag("home-section-courses"),
+        )
+        for (course in courses) {
+            Row(
+                Modifier
+                    .clip(shape)
+                    .border(1.dp, colors.borderSubtle, shape)
+                    .background(colors.surface1)
+                    .clickable(enabled = enabled, role = Role.Button) { onOpen(course) }
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .testTag("collection-${course.record.id}"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    course.record.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.fgPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 220.dp),
+                )
+                Text(
+                    collectionMeta(course).substringBefore("·").trim(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.fgTertiary,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 

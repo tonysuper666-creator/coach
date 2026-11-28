@@ -26,6 +26,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import androidx.compose.ui.unit.dp
@@ -229,7 +230,7 @@ class DefaultNonExamCourseTest {
                 shotsDir?.let { savePng(it.resolve("04-exam-course-scope-line.png")) }
 
                 // Check 2b: Click 「排本周计划」 -> first-time inline prompt appears at top
-                onNodeWithTag("course-weekly-plan-btn").performClick()
+                clickCoursePageEntry("course-weekly-plan-btn")
                 waitUntil(timeoutMillis = 10_000) {
                     onAllNodesWithTag("course-weekly-plan-view").fetchSemanticsNodes().isNotEmpty()
                 }
@@ -255,7 +256,7 @@ class DefaultNonExamCourseTest {
                 assertTrue("按整本书安排，放进考纲后可以缩小范围" in afterSkipCourseText)
 
                 // Re-enter 「排本周计划」 -> prompt must NOT appear again
-                onNodeWithTag("course-weekly-plan-btn").performClick()
+                clickCoursePageEntry("course-weekly-plan-btn")
                 waitUntil(timeoutMillis = 10_000) {
                     onAllNodesWithTag("course-weekly-plan-view").fetchSemanticsNodes().isNotEmpty()
                 }
@@ -269,13 +270,13 @@ class DefaultNonExamCourseTest {
                 // Check 「考前排程」 & 「模考」 also respect skipped state
                 onNodeWithTag("course-schedule-back").performClick()
                 waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("course-screen").fetchSemanticsNodes().isNotEmpty() }
-                onNodeWithTag("course-countdown-plan-btn").performClick()
+                clickCoursePageEntry("course-countdown-plan-btn")
                 waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("course-countdown-plan-view").fetchSemanticsNodes().isNotEmpty() }
                 assertTrue(onAllNodesWithTag("course-syllabus-prompt-bar").fetchSemanticsNodes().isEmpty())
 
                 onNodeWithTag("course-schedule-back").performClick()
                 waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("course-screen").fetchSemanticsNodes().isNotEmpty() }
-                onNodeWithTag("course-mock-exam-btn").performClick()
+                clickCoursePageEntry("course-mock-exam-btn")
                 waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("course-mock-hub").fetchSemanticsNodes().isNotEmpty() }
                 assertTrue(onAllNodesWithTag("course-syllabus-prompt-bar").fetchSemanticsNodes().isEmpty())
             }
@@ -755,7 +756,7 @@ class DefaultNonExamCourseTest {
                         controller.state.value.activeCourseId == examCourseId
                 }
                 waitForIdle()
-                onNodeWithTag("course-primary-cta").performClick()
+                clickCoursePageEntry("course-primary-cta")
                 waitUntil(timeoutMillis = 15_000) {
                     controller.state.value.screen == BookScreen.READER &&
                         onAllNodesWithTag("course-screen").fetchSemanticsNodes().isEmpty()
@@ -816,6 +817,17 @@ class DefaultNonExamCourseTest {
         } finally {
             dir.toFile().deleteRecursively()
         }
+    }
+
+    /**
+     * 课程页的工具栏（排本周计划 / 考前排程 / 模考）和主按钮排在「考点地图」下面。
+     * #671（TON-1890）把考点地图插在范围提示条和状态行之间，工具栏与主按钮因此被推到首屏之外，
+     * 1100×780 与 1180×820 下语义节点在窗口里量出来是 0×0，直接点不会命中。
+     * 课程页本身可滚动，功能仍在、随时可达（docs/PRODUCT_DECISIONS.md 第 29 条），
+     * 所以先滚到按钮再点；断言一条不减。
+     */
+    private fun ComposeUiTest.clickCoursePageEntry(tag: String) {
+        onNodeWithTag(tag).performScrollTo().assertIsDisplayed().performClick()
     }
 
     private fun ComposeUiTest.collectAllVisibleText(): String =

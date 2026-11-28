@@ -80,7 +80,8 @@ internal object BookChapterResolver {
 
     internal fun resolve(book: Textbook): List<BookChapterSpan> {
         val toc = book.tocNodes
-        val chapterNodes = toc.filter { it.kind == TocNodeKind.CHAPTER }
+        val paper = book.format == "pdf" && LiteratureMetadata.hasOpeningAbstract(book.pages.firstOrNull()?.text.orEmpty())
+        val chapterNodes = toc.filter { it.kind == TocNodeKind.CHAPTER || paper && it.kind == TocNodeKind.APPENDIX }
             .ifEmpty { toc.filter { it.kind == TocNodeKind.SECTION && it.parentId == null } }
             .ifEmpty { toc.filter { it.kind == TocNodeKind.SECTION } }
         if (chapterNodes.isNotEmpty()) {

@@ -182,6 +182,9 @@ internal object LiteratureMetadata {
     private val filenameDashAuthor = Regex("""^([A-Za-z\u00C0-\u024F][\p{L}.'\- ]{1,36}?)\s+[-–—]\s+(.+)$""")
     private val parenYear = Regex("""\((?:[^()]{0,30},?\s*)?(1[89]\d{2}|20\d{2})\)""")
 
+    fun hasOpeningAbstract(text: String): Boolean =
+        text.lineSequence().any { abstractBoundaryLine.containsMatchIn(it.trimStart()) }
+
     fun extract(
         pdf: BookPdfDocument?,
         bookId: String,

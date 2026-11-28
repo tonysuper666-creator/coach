@@ -168,8 +168,23 @@ internal class EpubNavigation(packagePath: String, opf: Element, read: (String) 
             (target.element == "p" || entry.target.member in afterBoilerplate && entry.label.count { it in "，。；！？" } >= 2)
     }
 
+    // Illustrated editions sometimes put an image caption before the chapter numeral in the nav label.
+    private val chapterSuffix = Regex("""(?i)(?:^|[.!?”"][”"’')]*\s+)chapter\s*([IVXLCDM]+|\d+)\.?$""")
+    private val numberedEssay = Regex("""^([IVXLCDM]+)\.\s+(.+)$""")
+
     fun outline(): List<BookOutlineItem> {
-        val entries = resolvedEntries()
+        val entries = buildList<Entry> {
+            for (entry in resolvedEntries()) {
+                val previous = lastOrNull()
+                val repeatedTitle = previous?.let { numberedEssay.matchEntire(it.label)?.groupValues?.get(2) }
+                if (previous?.level == entry.level && repeatedTitle.equals(entry.label, ignoreCase = true)) continue
+                val suffix = chapterSuffix.find(entry.label)
+                val label = if (suffix != null && (suffix.range.first > 0 || !suffix.value.contains(' '))) {
+                    "Chapter ${suffix.groupValues[1]}."
+                } else entry.label
+                add(entry.copy(label = label))
+            }
+        }
         val nonLicense = entries.filterNot { licenseLabelRegex.matches(it.label) }
         val resolvedInferred = inferredEntries.filter { it.target in destinations }
         if ((nonLicense.isEmpty() || nonLicense.all(::copiedParagraph)) && resolvedInferred.isNotEmpty()) {

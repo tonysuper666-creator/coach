@@ -81,7 +81,7 @@ internal object BookTocWaterfall {
         RegexOption.IGNORE_CASE,
     )
     private val BOOK_PREFIX = Regex("""(?i)^Book\s+([IVXLC]+|\d+)[.:]\s+.+$""")
-    private val ROMAN_CHAPTER = Regex("""^([IVXLC]+)\s+([A-Z][A-Z\s’'—-]{5,})$""")
+    private val ROMAN_CHAPTER = Regex("""^([IVXLC]+)\.?\s+([A-Z][A-Z\s’'—-]{2,})$""")
     private val FRONT_EXTRA = Regex("""(?i)^(?:Illustrations|List of Illustrations|Introductory Note|\d{4}|\p{L}+[ ]*copyright)[.:]?$""")
     private val LICENSE_TITLE = Regex("""(?i)^(?:The Full )?Project Gutenberg.*License.*$""")
     private val BARE_PART_ROMAN_WITH_TITLE = Regex(
@@ -97,7 +97,7 @@ internal object BookTocWaterfall {
         RegexOption.IGNORE_CASE,
     )
     private val CHAPTER_EXPLICIT = Regex(
-        """^(?:Chapter|Unit|Lesson)\s+(\d{1,2}|[IVXLC]+)(?:[:：\.\s\-–—]+(.*))?$""",
+        """^(?:Chapter|Unit|Lesson)\s+(\d{1,4}|[IVXLC]+)(?:[:：\.\s\-–—]+(.*))?$""",
         RegexOption.IGNORE_CASE,
     )
     private val CHAPTER_LEADING_NUM = Regex(
@@ -362,8 +362,13 @@ internal object BookTocWaterfall {
     private val BODY_NODE_KINDS = setOf(TocNodeKind.PART, TocNodeKind.CHAPTER, TocNodeKind.SECTION, TocNodeKind.SUBSECTION, TocNodeKind.APPENDIX)
 
     /** Fast check matching Stage A acceptance thresholds in [plan] so Tier 1 can skip per-glyph typography extraction. */
-    fun willStageASucceed(externalOutline: List<BookOutlineItem>, totalPages: Int): Boolean =
-        externalOutline.any { it.title.isNotBlank() && it.page in 1..totalPages }
+    fun willStageASucceed(externalOutline: List<BookOutlineItem>, totalPages: Int, hasAbstract: Boolean): Boolean {
+        val valid = externalOutline.filter { it.title.isNotBlank() && it.page in 1..totalPages }
+        val only = valid.singleOrNull()
+        // A lone first-page bookmark is often the document title. Look for printed sections
+        // before committing to a single chapter; retain the bookmark if none are found.
+        return valid.isNotEmpty() && !(hasAbstract && only?.source == HeadingSource.PDF_OUTLINE && only.page == 1 && totalPages > 1)
+    }
 
     fun plan(
         bookId: String,
@@ -387,14 +392,19 @@ internal object BookTocWaterfall {
                 pdfHeadingOffset(pageByNumber[it.page]?.text.orEmpty(), it.title) else it.startOffset
             RawCandidate(it.title, it.level, it.page, null, it.source, startOffset = offset)
         }
-        val stageANodes = buildCanonicalNodes(bookId, totalPages, stageARaw, confidence = 1.0, bookTitle = bookTitle)
-        if (stageARaw.isNotEmpty()) {
-            val refinedRoles = refinePageRolesWithToc(pages, initialRoles, stageANodes, byPage, nativeBodyStart = nativeBodyStart)
-            val (chunks, sections, lessons) = buildStudyChunks(bookId, bookTitle, pages, refinedRoles, stageANodes, byPage, nativeBodyStart)
-            return WaterfallOutcome(stageANodes, chunks, sections, lessons, refinedRoles, stageARaw.first().source.name, 1.0, allBlocks)
+        val effectiveTypo by lazy { typographyLines.ifEmpty { deriveTypographyFromLayouts(pages) } }
+        val abstract = format == "pdf" && LiteratureMetadata.hasOpeningAbstract(pageByNumber[1]?.text.orEmpty())
+        val printed = if (abstract && !willStageASucceed(externalOutline, totalPages, abstract)) {
+            paperHeadings(pages, effectiveTypo)
+        } else emptyList()
+        val candidates = printed.ifEmpty { stageARaw }
+        if (candidates.isNotEmpty()) {
+            val confidence = if (printed.isEmpty()) 1.0 else 0.95
+            val nodes = buildCanonicalNodes(bookId, totalPages, candidates, confidence, bookTitle)
+            val roles = refinePageRolesWithToc(pages, initialRoles, nodes, byPage, nativeBodyStart = nativeBodyStart)
+            val (chunks, sections, lessons) = buildStudyChunks(bookId, bookTitle, pages, roles, nodes, byPage, nativeBodyStart)
+            return WaterfallOutcome(nodes, chunks, sections, lessons, roles, candidates.first().source.name, confidence, allBlocks)
         }
-
-        val effectiveTypo = typographyLines.ifEmpty { deriveTypographyFromLayouts(pages) }
         val openings = if (format == "pdf") PrintedChapterOpenings.detect(pages, effectiveTypo) else emptyList()
         // Stage B: Extended leading printed TOC parser (for PDFs without outline)
         val stageBResult = runStageB(bookId, pages, typographyLines, byPage, totalPages)
@@ -674,7 +684,7 @@ internal object BookTocWaterfall {
                 !epub -> classified
                 classified.title == "正文" -> classified.copy(kind = TocNodeKind.SECTION)
                 cand.rawLevel <= 3 && ROMAN_CHAPTER.matches(cand.rawTitle) ->
-                    classified.copy(kind = TocNodeKind.CHAPTER, numberLabel = cand.rawTitle.substringBefore(' '))
+                    classified.copy(kind = TocNodeKind.CHAPTER, numberLabel = cand.rawTitle.substringBefore(' ').trimEnd('.'))
                 firstExplicitChapter >= 0 && classified.kind == TocNodeKind.CHAPTER && classified.numberLabel == null ->
                     classified.copy(kind = if (index < firstExplicitChapter) TocNodeKind.FRONT_MATTER
                         else if (index > lastExplicitChapter) TocNodeKind.BACK_MATTER else TocNodeKind.SECTION)
@@ -1220,6 +1230,71 @@ internal object BookTocWaterfall {
             }
         }
         return if (volumeCount >= 5) found else emptyList()
+    }
+
+    private val paperHeading = Regex("""^(?:(\d{1,2}|[IVXLCDM]+)\.?\s+)?(\p{Lu}.{1,85})$""")
+    private val paperIntroduction = Regex("""(?i)^(?:(1|I)\.?\s+)?Introduction$""")
+
+    private fun paperHeadings(
+        pages: List<BookPage>,
+        typography: Map<Int, List<PageLineTypography>>,
+    ): List<RawCandidate> {
+        val introduction = pages.take(2).flatMap { typography[it.number].orEmpty() }.firstOrNull {
+            paperIntroduction.matches(it.text.trim())
+        } ?: return emptyList()
+        val number = paperIntroduction.matchEntire(introduction.text.trim())!!.groupValues[1]
+        val bodySizes = typography.values.flatten().filter { it.text.length >= 40 }.map { it.fontSizePt }.sorted()
+        // Without numbering, the heading style must distinguish headings from a line of prose.
+        if (number.isEmpty() && !introduction.bold &&
+            introduction.fontSizePt < (bodySizes.getOrNull(bodySizes.size / 2) ?: return emptyList()) * 1.05
+        ) return emptyList()
+
+        val results = mutableListOf<RawCandidate>()
+        var started = false
+        var pastReferences = false
+        var majorNumber: String? = null
+        var lastRoman = 0
+        for (page in pages) {
+            for (line in typography[page.number].orEmpty()) {
+                if (line == introduction) started = true
+                if (!started) continue
+                val title = cleanTocTitle(line.text)
+                val subdivision = SUBSECTION_3.matchEntire(title) ?: SECTION_2.matchEntire(title)
+                if (!pastReferences && subdivision != null && subdivision.groupValues[1].substringBefore('.') == majorNumber &&
+                    !isRejectedHeadingCandidate(title, boldOrEnlarged = line.bold)
+                ) {
+                    results += RawCandidate(title, 2, page.number, null, HeadingSource.TYPOGRAPHY,
+                        startOffset = pdfHeadingOffset(page.text, title))
+                    continue
+                }
+                val match = paperHeading.matchEntire(title) ?: continue
+                val prefix = match.groupValues[1]
+                val label = match.groupValues[2]
+                val appendix = APPENDIX_TITLE.matches(label)
+                val references = BACK_MATTER_TITLE.matches(label)
+                if (pastReferences && !appendix) continue
+                val sameStyle = kotlin.math.abs(line.fontSizePt - introduction.fontSizePt) <= introduction.fontSizePt * 0.05
+                if (!sameStyle || line.bold != introduction.bold && number.isEmpty()) continue
+                val sameNumbering = when {
+                    number.isEmpty() -> prefix.isEmpty()
+                    number == "1" -> prefix.toIntOrNull() != null
+                    else -> parseSmallRoman(prefix) == lastRoman + 1
+                }
+                if (!sameNumbering && !references && !appendix) continue
+                if (isRejectedHeadingCandidate(label, boldOrEnlarged = true) || label.last() in SENTENCE_ENDINGS) continue
+                val kind = when {
+                    appendix -> TocNodeKind.APPENDIX
+                    references || FRONT_MATTER_TITLE.matches(label) -> TocNodeKind.BACK_MATTER
+                    else -> TocNodeKind.CHAPTER
+                }
+                results += RawCandidate(title, 1, page.number, null, HeadingSource.TYPOGRAPHY,
+                    explicitKind = kind, startOffset = pdfHeadingOffset(page.text, title))
+                majorNumber = prefix
+                if (number == "I" && sameNumbering) lastRoman++
+                if (references) pastReferences = true
+            }
+        }
+        return results.takeIf { it.count { node -> node.explicitKind == TocNodeKind.CHAPTER } >= 2 }.orEmpty()
     }
 
     private fun runStageC(

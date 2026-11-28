@@ -278,4 +278,200 @@ class BookTocWaterfallTest {
         assertEquals("第二章 老子韓非", ChapterCompanionGrouping.groupForSection(book, secIdx)?.chapterTitle)
         assertTrue(book.chapterSpans.first { it.title == "第二章 老子韓非" }.sectionIndices.isNotEmpty())
     }
+
+    @Test
+    fun chapterNestedGlossaryAndReferencesDoNotTruncateFollowingChapters() {
+        val pages = (1..26).map { p ->
+            when (p) {
+                1 -> BookPage(1, "Preface to Sample Science\n1. About the Book\nIntroductory preface text.")
+                2 -> BookPage(2, "Chapter 1. First Topic\n1.1 Foundations\n" + "Core chapter one prose explaining foundational principles clearly. ".repeat(14))
+                5 -> BookPage(5, "Glossary\nterm one definition for chapter one review and practice problems. ".repeat(10))
+                6 -> BookPage(6, "Section Summary\nReview summary of chapter one concepts and equations. ".repeat(10))
+                7 -> BookPage(7, "Chapter 2. Second Topic\n2.1 Analysis\n" + "Core chapter two prose analyzing system dynamics in detail. ".repeat(14))
+                11 -> BookPage(11, "References\nChapter two suggested readings and references list. ".repeat(10))
+                12 -> BookPage(12, "Chapter 3. Third Topic\n3.1 Synthesis\n" + "Core chapter three prose synthesizing empirical models. ".repeat(14))
+                16 -> BookPage(16, "Glossary\nterm three definition for chapter three review exercises. ".repeat(10))
+                17 -> BookPage(17, "Appendix A. Math Review\nA.1 Algebra\n" + "Appendix algebra formulas and worked examples for reference. ".repeat(12))
+                21 -> BookPage(21, "Solutions\nChapter 1\n1. Answer A.\nChapter 2\n1. Answer B.")
+                24 -> BookPage(24, "References\n[1] Author A (2020). Sample Journal.")
+                25 -> BookPage(25, "Index\nAlpha, 2\nBeta, 7\nGamma, 12\nDelta, 17")
+                else -> BookPage(p, "Substantive body discussion on page $p covering textbook concepts in depth. ".repeat(14))
+            }
+        }
+        val outline = listOf(
+            BookOutlineItem("Preface to Sample Science", 1, 1, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("1. About the Book", 2, 1, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Chapter 1. First Topic", 1, 2, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("1.1 Foundations*", 2, 2, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Glossary", 2, 5, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Section Summary", 2, 6, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Chapter 2. Second Topic", 1, 7, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("2.1 Analysis*", 2, 7, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("References", 2, 11, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Chapter 3. Third Topic", 1, 12, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("3.1 Synthesis*", 2, 12, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Glossary", 2, 16, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Appendix A. Math Review*", 1, 17, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("A.1 Algebra", 2, 17, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Solutions", 1, 21, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Chapter 1", 2, 21, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Chapter 2", 2, 22, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Chapter 3", 2, 23, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("References", 1, 24, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Index", 2, 25, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Blank Page", 2, 1, HeadingSource.PDF_OUTLINE),
+        )
+
+        val tier0 = BookTocWaterfall.buildTier0Structure(bookId, "Sample Science", pages.size, outline)
+        assertEquals(listOf(2, 7, 12), tier0.tocNodes.filter { it.kind == TocNodeKind.CHAPTER }.map { it.startPage })
+        assertEquals(listOf(17), tier0.tocNodes.filter { it.kind == TocNodeKind.APPENDIX }.map { it.startPage })
+        assertTrue(tier0.tocNodes.none { it.title == "Blank Page" })
+
+        val structure = BookStructurePlanner.plan(bookId, "Sample Science", "pdf", pages, outline)
+        val chapters = structure.tocNodes.filter { it.kind == TocNodeKind.CHAPTER }
+        assertEquals(listOf(2, 7, 12), chapters.map { it.startPage })
+        assertEquals(listOf(6, 11, 16), chapters.map { it.endPage })
+        assertEquals(listOf(17), structure.tocNodes.filter { it.kind == TocNodeKind.APPENDIX }.map { it.startPage })
+        val backTitles = structure.tocNodes.filter { it.kind == TocNodeKind.BACK_MATTER }.map { it.title }
+        assertEquals(listOf("Solutions", "Chapter 1", "Chapter 2", "Chapter 3", "References", "Index"), backTitles)
+
+        val book = Textbook(bookId, "Sample Science", "pdf", pages, readingPage = 2, structure = structure)
+        assertEquals(3, BookChapterResolver.chapters(book).size)
+        val mapReq = BookMapWire.buildBatchRequest(book)
+        assertEquals(3, mapReq.payload["chapters"]!!.let { it as kotlinx.serialization.json.JsonArray }.size)
+        val tmp = java.nio.file.Files.createTempDirectory("coach-toc-guide-")
+        try {
+            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+            val guide = SectionGuideController(
+                book,
+                null,
+                ExplainConsent(tmp),
+                BookExplainer(com.coach.desktop.DesktopConnectionSettings(home = tmp, environment = { null }), null),
+                scope,
+            )
+            for (p in 2..20) {
+                assertTrue("Expected sectionIndexForAnchor >= 0 on body page $p", guide.sectionIndexForAnchor(p, 0) >= 0)
+            }
+        } finally {
+            tmp.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun trailingNestedIndexStaysBackMatterWhileChapterGlossaryStaysSection() {
+        val outline = listOf(
+            BookOutlineItem("Preface", 1, 1, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Chapter 1. First", 1, 3, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("1.1 Intro", 2, 3, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Glossary", 2, 6, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Chapter 2. Second", 1, 8, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("2.1 Detail", 2, 8, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Glossary", 2, 11, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Index", 2, 13, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Blank Page", 2, 1, HeadingSource.PDF_OUTLINE),
+        )
+        val tier0 = BookTocWaterfall.buildTier0Structure(bookId, "Sociology Sample", 15, outline)
+        val chapters = tier0.tocNodes.filter { it.kind == TocNodeKind.CHAPTER }
+        assertEquals(listOf(3, 8), chapters.map { it.startPage })
+        assertEquals(listOf(7, 12), chapters.map { it.endPage })
+        val glossaries = tier0.tocNodes.filter { it.title == "Glossary" }
+        assertEquals(2, glossaries.size)
+        assertTrue(glossaries.all { it.kind == TocNodeKind.SECTION })
+        val indexNode = tier0.tocNodes.single { it.kind == TocNodeKind.BACK_MATTER }
+        assertEquals("Index", indexNode.title)
+        assertEquals(1, indexNode.level)
+        assertEquals(null, indexNode.parentId)
+    }
+
+    @Test
+    fun chineseExplicitChapterPromotesUnderPartOnlyNotUnderChapter() {
+        val partOutline = listOf(
+            BookOutlineItem("上篇", 1, 1, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("第一章 论道", 2, 1, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("第二章 论德", 2, 5, HeadingSource.PDF_OUTLINE),
+        )
+        val partNodes = BookTocWaterfall.buildTier0Structure(bookId, "分篇古籍", 10, partOutline).tocNodes
+        assertEquals(TocNodeKind.PART, partNodes[0].kind)
+        assertEquals(listOf("第一章 论道", "第二章 论德"), partNodes.filter { it.kind == TocNodeKind.CHAPTER }.map { it.title })
+
+        val pieceOutline = listOf(
+            BookOutlineItem("序", 1, 1, HeadingSource.EPUB_TOC),
+            BookOutlineItem("Opening Piece", 1, 2, HeadingSource.EPUB_TOC),
+            BookOutlineItem("第一章 内文", 2, 3, HeadingSource.EPUB_TOC),
+            BookOutlineItem("第二章 内文", 2, 6, HeadingSource.EPUB_TOC),
+        )
+        val pieceNodes = BookTocWaterfall.buildTier0Structure(bookId, "合集", 10, pieceOutline).tocNodes
+        assertEquals(listOf("Opening Piece"), pieceNodes.filter { it.kind == TocNodeKind.CHAPTER }.map { it.title })
+        assertEquals(listOf("第一章 内文", "第二章 内文"), pieceNodes.filter { it.kind == TocNodeKind.SECTION }.map { it.title })
+    }
+
+    @Test
+    fun realPublicCorpusBookmarkedPdfsPreserveChaptersAndCollegePhysicsBodyCoverage() {
+        val corpusEnv = System.getenv("COACH_MAP_PUBLIC_CORPUS")?.takeIf { it.isNotBlank() }
+            ?: System.getenv("COACH_OPENSTAX_CORPUS")?.takeIf { it.isNotBlank() }
+            ?: return
+        val corpusRoot = java.nio.file.Path.of(corpusEnv)
+        val physicsPdf = corpusRoot.resolve("textbooks/openstax-college-physics/college-physics.pdf")
+        val otherBookmarkedPdfs = listOf(
+            corpusRoot.resolve("textbooks/openstax-biology/biology.pdf") to 47,
+            corpusRoot.resolve("textbooks/openstax-intro-statistics/introductory-statistics.pdf") to 13,
+            corpusRoot.resolve("textbooks/openstax-psychology/psychology.pdf") to 16,
+            corpusRoot.resolve("textbooks/openstax-sociology-2e/introduction-to-sociology-2e.pdf") to 21,
+        ).filter { java.nio.file.Files.isRegularFile(it.first) }
+        if (!java.nio.file.Files.isRegularFile(physicsPdf) && otherBookmarkedPdfs.isEmpty()) return
+
+        val tempRoot = java.nio.file.Files.createTempDirectory("coach-bookmarked-pdfs-")
+        try {
+            val library = TextbookLibrary(tempRoot.resolve("lib"), streamPdfExtras = true, lazyPdfExtras = true)
+            if (java.nio.file.Files.isRegularFile(physicsPdf)) {
+                val staged = library.stageBookImportTier0(physicsPdf)
+                assertEquals(34, staged.book.tocNodes.count { it.kind == TocNodeKind.CHAPTER })
+                val indexed = library.indexBookTier1(staged.book.id)
+                val reloaded = library.book(indexed.id)
+                assertEquals(HeadingSource.PDF_OUTLINE.name, reloaded.structure?.source)
+                assertEquals(34, reloaded.tocNodes.count { it.kind == TocNodeKind.CHAPTER })
+                assertEquals(34, BookChapterResolver.chapters(reloaded).size)
+                assertTrue("Expected lesson count to match full-book outline scale, got ${reloaded.lessons.size}", reloaded.lessons.size >= 300)
+                val lastBodyPage = reloaded.tocNodes
+                    .firstOrNull { it.kind == TocNodeKind.BACK_MATTER && it.startPage > 1400 }
+                    ?.startPage?.minus(1)
+                    ?: reloaded.pages.last().number
+                val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+                val guide = SectionGuideController(
+                    reloaded,
+                    library,
+                    ExplainConsent(library.directory),
+                    BookExplainer(com.coach.desktop.DesktopConnectionSettings(home = tempRoot, environment = { null }), library),
+                    scope,
+                )
+                val missingPages = (49..lastBodyPage).filter { p ->
+                    val text = reloaded.page(p)?.text.orEmpty()
+                    text.isNotBlank() && guide.sectionIndexForAnchor(p, 0) < 0
+                }
+                assertEquals("Pages 49..$lastBodyPage must all resolve to a lesson (sample missing: ${missingPages.take(20)})", emptyList<Int>(), missingPages)
+            }
+            for ((pdf, expectedChapters) in otherBookmarkedPdfs) {
+                val staged = library.stageBookImportTier0(pdf)
+                assertEquals(
+                    "${pdf.fileName}: Tier 0 chapters must match PDF outline",
+                    expectedChapters,
+                    staged.book.tocNodes.count { it.kind == TocNodeKind.CHAPTER },
+                )
+                val indexed = library.indexBookTier1(staged.book.id)
+                val reloaded = library.book(indexed.id)
+                assertEquals(
+                    "${pdf.fileName}: Tier 1 reloaded chapters must match PDF outline",
+                    expectedChapters,
+                    reloaded.tocNodes.count { it.kind == TocNodeKind.CHAPTER },
+                )
+                assertEquals(
+                    "${pdf.fileName}: BookChapterResolver chapters must match PDF outline",
+                    expectedChapters,
+                    BookChapterResolver.chapters(reloaded).size,
+                )
+            }
+        } finally {
+            tempRoot.toFile().deleteRecursively()
+        }
+    }
 }

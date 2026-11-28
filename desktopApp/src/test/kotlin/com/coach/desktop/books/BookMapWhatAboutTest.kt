@@ -823,12 +823,19 @@ commodities across domestic and international markets."""
             }
             if (Files.isRegularFile(pdfPath)) {
                 val staged = library.stageBookImportTier0(pdfPath)
+                assertEquals(34, staged.book.tocNodes.count { it.kind == TocNodeKind.CHAPTER }, "OpenStax Economics 2e Tier 0 must preserve all 34 chapters")
                 val book = if (staged.book.indexState != "READY") library.indexBookTier1(staged.book.id) else staged.book
-                val built = BookMapWire.buildBatchRequest(book)
+                val reloaded = library.book(book.id)
+                assertEquals(34, reloaded.tocNodes.count { it.kind == TocNodeKind.CHAPTER }, "OpenStax Economics 2e Tier 1 persisted skeleton must preserve all 34 chapters")
+                assertEquals(34, BookChapterResolver.chapters(reloaded).size, "OpenStax Economics 2e chapter resolver must expose all 34 chapters")
+                val built = BookMapWire.buildBatchRequest(reloaded)
+                val wireChapters = built.payload["chapters"]!!.jsonArray
+                assertEquals(34, wireChapters.size, "OpenStax Economics 2e book map request must split into all 34 chapters")
+                assertTrue(wireChapters.all { it.jsonObject["refs"]!!.jsonArray.isNotEmpty() }, "Every Economics 2e chapter must have candidate sentences")
                 assertTrue(built.refMap.size >= 40, "OpenStax PDF should yield candidate refs across chapters")
                 var exactPdf = 0
                 for (r in built.refMap.values) {
-                    val pg = assertNotNull(book.page(r.pdfPage))
+                    val pg = assertNotNull(reloaded.page(r.pdfPage))
                     if (pg.text.substring(r.startUtf16, r.endUtf16) == r.text) exactPdf++
                 }
                 assertEquals(built.refMap.size, exactPdf, "OpenStax PDF: every ref must match exact raw page slice")

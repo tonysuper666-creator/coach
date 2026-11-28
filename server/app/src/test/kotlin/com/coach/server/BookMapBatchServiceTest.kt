@@ -37,6 +37,7 @@ import kotlin.test.Test
 import kotlin.test.assertNotNull
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class BookMapBatchServiceTest {
@@ -198,7 +199,7 @@ class BookMapBatchServiceTest {
             store.enroll("owner-dev", ownerToken)
             val actor = LedgerActor(this, store)
             val tokenLedger = BookTokenLedger(dir.resolve("token-ledger"))
-            val pollCount = AtomicInteger(0)
+            val draftKeys = mutableListOf<String>()
 
             val fakeV2Transport = object : BookMapBatchTransport {
                 override fun submitOrPoll(
@@ -219,8 +220,12 @@ class BookMapBatchServiceTest {
                         return BookMapBatchChunkOutcome.Ready(reply, BridgeClient.HAIKU, 100, 60, 30L)
                     }
                     assertTrue(canaryProse in userPrompt, "Book prose should be sent to model during generation")
-                    val call = pollCount.incrementAndGet()
-                    if (call == 1) return BookMapBatchChunkOutcome.Pending(2_500L)
+                    draftKeys += jobKey
+                    // A completed malformed reply is immutable at its original key.
+                    if (jobKey == draftKeys.first()) {
+                        return BookMapBatchChunkOutcome.Ready("""{"chapters":[""", BridgeClient.HAIKU, 180, 4, 45L)
+                    }
+                    if (draftKeys.size == 2) return BookMapBatchChunkOutcome.Pending(2_500L)
                     // Include 3 valid refs, 1 cross-chapter bogus ref, and 1 hallucinated ref (999) to prove fail-closed filtering.
                     val text = """{
                         "chapters":[
@@ -305,12 +310,16 @@ class BookMapBatchServiceTest {
                 assertEquals(true, j1["pending"]?.jsonPrimitive?.booleanOrNull)
                 assertEquals(0, j1["completedChunks"]?.jsonPrimitive?.intOrNull)
                 assertEquals(1, j1["totalChunks"]?.jsonPrimitive?.intOrNull)
+                assertEquals(2_500, j1["retryAfterMs"]?.jsonPrimitive?.intOrNull)
 
                 val r2 = post()
                 assertEquals(200, r2.statusCode())
                 assertFalse(canaryProse in r2.body(), "Response must not echo raw book prose")
                 val j2 = LedgerJson.parseToJsonElement(r2.body()).jsonObject
                 assertEquals(false, j2["pending"]?.jsonPrimitive?.booleanOrNull)
+                assertEquals(4, draftKeys.size)
+                assertEquals(2, draftKeys.distinct().size)
+                assertEquals(draftKeys.take(2), draftKeys.drop(2), "Polling must resume the same replacement batch")
                 assertEquals(BridgeClient.HAIKU, j2["model"]?.jsonPrimitive?.contentOrNull)
                 val pts = j2["chapters"]!!.jsonArray.single().jsonObject["points"]!!.jsonArray
                 assertEquals(3, pts.size, "Hallucinated ref point must be dropped fail-closed")
@@ -339,6 +348,34 @@ class BookMapBatchServiceTest {
             System.setErr(origErr)
             dir.toFile().deleteRecursively()
         }
+    }
+
+    @Test
+    fun malformedReviewRetriesOnlyReviewAndStopsAfterOneReplacement() = runBlocking {
+        val draftKeys = mutableListOf<String>()
+        val reviewKeys = mutableListOf<String>()
+        val transport = object : BookMapBatchTransport {
+            override fun submitOrPoll(
+                jobKey: String, systemPrompt: String, userPrompt: String, maxTokens: Int, friend: String?, device: String?,
+            ): BookMapBatchChunkOutcome {
+                val text = if (userPrompt.startsWith("[")) {
+                    reviewKeys += jobKey
+                    "invalid"
+                } else {
+                    draftKeys += jobKey
+                    """{"points":[{"summary":"Synthetic point","ref":1}]}"""
+                }
+                return BookMapBatchChunkOutcome.Ready(text, BridgeClient.HAIKU, 100, 10, 20L)
+            }
+        }
+        val chapter = BookMapV2ChapterInput("ch-1", 1, "One", 1, 1, listOf(BookMapV2RefInput(1, 1, "Synthetic source.")))
+        val req = BookMapV2Request("test-book", "Test", "s1", 1, ServerExplainLang.EN, 0, listOf(chapter))
+        val failure = assertFailsWith<BookMapGenerationException> { BookMapBatchService(transport).generate(req) }
+        assertEquals("chunk_parse", failure.stage)
+        assertEquals("invalid_review", failure.errorCode)
+        assertEquals(1, draftKeys.size)
+        assertEquals(2, reviewKeys.size)
+        assertEquals(3, (draftKeys + reviewKeys).distinct().size)
     }
 
     @Test
@@ -407,13 +444,33 @@ class BookMapBatchServiceTest {
                 refs = (1..10).map { j -> BookMapV2RefInput((c - 1) * 10 + j, c * 10, "Sentence $j in chapter $c explains the thesis.") },
             )
         } + BookMapV2ChapterInput("part-divider", 8, "Part II", 80, 80, emptyList())
-        val multiRes = service.generate(
-            BookMapV2Request("bk-multi", "Multi Book", "sk1", 1, ServerExplainLang.BILINGUAL, 0, multiChapters),
-        )
+        val multiReq = BookMapV2Request("bk-multi", "Multi Book", "sk1", 1, ServerExplainLang.BILINGUAL, 0, multiChapters)
+        val multiRes = service.generate(multiReq)
         assertEquals(listOf(3, 3, 1), observedChunkCounts, "Should chunk at max 3 chapters per Haiku Batch call and skip empty-ref chapters")
         assertTrue(observedMaxTokens.all { it == 12_000 }, "Each chunk must request 12,000 output tokens to prevent batch_incomplete truncation")
         assertEquals(8, multiRes["chapters"]!!.jsonArray.size)
         assertTrue(multiRes["chapters"]!!.jsonArray.last().jsonObject["points"]!!.jsonArray.isEmpty())
+
+        // Only the middle draft needs replacement. The complete reviewed map must match a clean run.
+        val middleKeys = mutableListOf<String>()
+        val flakyTransport = object : BookMapBatchTransport {
+            override fun submitOrPoll(
+                jobKey: String, systemPrompt: String, userPrompt: String, maxTokens: Int, friend: String?, device: String?,
+            ): BookMapBatchChunkOutcome {
+                if ("=== CHAPTER id=ch-4 " in userPrompt) {
+                    middleKeys += jobKey
+                    if (jobKey == middleKeys.first()) {
+                        val wrongShape = """{"chapters":[{"chapterId":["ch-4"]}]}"""
+                        return BookMapBatchChunkOutcome.Ready(wrongShape, BridgeClient.HAIKU, 100, 12, 30L)
+                    }
+                }
+                return transport.submitOrPoll(jobKey, systemPrompt, userPrompt, maxTokens, friend, device)
+            }
+        }
+        observedChunkCounts.clear()
+        assertEquals(multiRes, BookMapBatchService(flakyTransport).generate(multiReq))
+        assertEquals(2, middleKeys.distinct().size)
+        assertEquals(listOf(3, 3, 1), observedChunkCounts)
 
         // 2. Single-chapter book (like a 60p lecture slide deck) allows up to 10 points.
         val singleChapter = listOf(

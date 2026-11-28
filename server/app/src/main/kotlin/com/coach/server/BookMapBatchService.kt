@@ -276,18 +276,35 @@ class BookMapBatchService(
             }
         }
 
+        fun pollAndParse(
+            key: String, system: String, prompt: String, stage: String, idx: Int,
+            parse: (String) -> List<JsonObject>,
+        ): List<JsonObject>? {
+            val text = poll(key, system, prompt, stage, idx) ?: return null
+            return try {
+                parse(text)
+            } catch (failure: BookMapGenerationException) {
+                if (failure.stage != "chunk_parse") throw failure
+                // The bridge caches completed output by key, including malformed replies.
+                // Every subsequent HTTP poll must resume the same replacement batch.
+                val retryKey = StudyModeJsonHelpers.sha256Hex("$key|parse-retry-1")
+                val replacement = poll(retryKey, system, prompt, stage, idx) ?: return null
+                parse(replacement)
+            }
+        }
+
         for ((chunkIdx, chunk) in chunks.withIndex()) {
             val prompt = buildChunkPrompt(req.bookTitle, chunk)
             val key = StudyModeJsonHelpers.sha256Hex("$topJobKey|$chunkIdx|$systemPrompt|$prompt")
-            val draft = poll(key, systemPrompt, prompt, "chunk", chunkIdx) ?: continue
-            val chapters = parseAndValidateChunk(draft, chunk, singleChapterBook)
+            val chapters = pollAndParse(key, systemPrompt, prompt, "chunk", chunkIdx) {
+                parseAndValidateChunk(it, chunk, singleChapterBook)
+            } ?: continue
             val evidence = BookMapEvidenceReview(chapters, chunk)
             val reviewed = if (evidence.items.isEmpty()) chapters else {
                 val instruction = evidence.instruction + "\n" + languageRule(req.explainLang)
                 val payload = evidence.items.toString()
                 val reviewKey = StudyModeJsonHelpers.sha256Hex("$key|review|$instruction|$payload")
-                val verdict = poll(reviewKey, instruction, payload, "review", chunkIdx) ?: continue
-                evidence.apply(verdict)
+                pollAndParse(reviewKey, instruction, payload, "review", chunkIdx, evidence::apply) ?: continue
             }
             completedChunks++
             for (ch in reviewed) assembledById[ch.getValue("chapterId").jsonPrimitive.content] = ch
@@ -399,15 +416,19 @@ $countRule
         expectedChapters: List<BookMapV2ChapterInput>,
         singleChapterBook: Boolean = false,
     ): List<JsonObject> {
-        val arr = extractChaptersArray(rawModelText)
-            ?: throw BookMapGenerationException("chunk_parse", "invalid_json", "全书地图批处理返回格式异常，请重试。")
+        fun invalidFormat(): Nothing =
+            throw BookMapGenerationException("chunk_parse", "invalid_json", "全书地图批处理返回格式异常，请重试。")
+        fun JsonObject.scalar(name: String): JsonPrimitive? =
+            this[name]?.let { it as? JsonPrimitive ?: invalidFormat() }
+
+        val arr = extractChaptersArray(rawModelText) ?: invalidFormat()
 
         val parsedById = LinkedHashMap<String, JsonObject>()
         val parsedByNum = LinkedHashMap<Int, JsonObject>()
         for (el in arr) {
             val obj = el as? JsonObject ?: continue
-            obj["chapterId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { parsedById[it] = obj }
-            obj["chapterNum"]?.jsonPrimitive?.intOrNull?.let { parsedByNum[it] = obj }
+            obj.scalar("chapterId")?.contentOrNull?.takeIf { it.isNotBlank() }?.let { parsedById[it] = obj }
+            obj.scalar("chapterNum")?.intOrNull?.let { parsedByNum[it] = obj }
         }
         val maxPoints = if (singleChapterBook) 10 else 7
 
@@ -416,14 +437,14 @@ $countRule
             val modelCh = parsedById[inputCh.chapterId]
                 ?: parsedByNum[inputCh.chapterNum]
                 ?: if (expectedChapters.size == 1) arr.firstOrNull() as? JsonObject else null
-            val oneLiner = modelCh?.get("oneLiner")?.jsonPrimitive?.contentOrNull.orEmpty().trim().take(120)
+            val oneLiner = modelCh?.scalar("oneLiner")?.contentOrNull.orEmpty().trim().take(120)
             val rawPoints = (modelCh?.get("points") as? JsonArray).orEmpty()
 
             val verifiedPoints = mutableListOf<JsonObject>()
             for (pEl in rawPoints) {
                 if (verifiedPoints.size >= maxPoints) break
                 val pObj = pEl as? JsonObject ?: continue
-                val summary = pObj["summary"]?.jsonPrimitive?.contentOrNull.orEmpty().trim().take(160)
+                val summary = pObj.scalar("summary")?.contentOrNull.orEmpty().trim().take(160)
                 if (summary.isBlank()) continue
                 val rawRefIds = buildList {
                     (pObj["refs"] as? JsonArray).orEmpty().forEach { addAll(extractIntRefs(it)) }

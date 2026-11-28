@@ -1359,6 +1359,8 @@ internal fun checkedStancePayload(
                     }
 
                     val citations = mutableListOf<CheckedStanceCitation>()
+                    // TON-2003：逐锚点按具体引句定位成功的出处；只给锚点时生成的整块出处不算，原句替代只用这些
+                    val locatedCitations = mutableListOf<CheckedStanceCitation>()
                     val seenCitationSpans = HashSet<Triple<String, Int, Int>>()
                     var quoteFailed = false
                     var failedAnchor: String? = null
@@ -1381,13 +1383,15 @@ internal fun checkedStancePayload(
                                 val absStart = block.blockStartUtf16 + expStart
                                 val absEnd = block.blockStartUtf16 + expEnd
                                 if (seenCitationSpans.add(Triple(block.docId, absStart, absEnd))) {
-                                    citations += CheckedStanceCitation(
+                                    val located = CheckedStanceCitation(
                                         docId = block.docId,
                                         pdfPage = block.pdfPage,
                                         startUtf16 = absStart,
                                         endUtf16 = absEnd,
                                         quote = block.text.substring(expStart, expEnd),
                                     )
+                                    citations += located
+                                    locatedCitations += located
                                 }
                             }
                             if (quoteFailed) break
@@ -1431,13 +1435,24 @@ internal fun checkedStancePayload(
 
                     // 规则 7（TON-1982）：高危直接回答逐句与逐分句核对引文，丢弃具体建议、现实操作或无法判定句（即使出处有效）。
                     // TON-2003：中文释义无法逐字核实、但每个分句都有非数字原句锚点时，只出已核准原句并保留出处。
+                    // 原句替代只用逐锚点定位成功的引句；没有已定位引句（只给锚点）或只凭已定位引句核不过时丢句。
                     var displayText = text
+                    var displayCitations: List<CheckedStanceCitation> = citations
                     var quoteOnly = false
                     if (isHighRisk) {
                         when (EsotericHighRiskSentenceFilter.verdict(text, citations)) {
                             EsotericHighRiskSentenceFilter.Verdict.KEEP -> Unit
                             EsotericHighRiskSentenceFilter.Verdict.QUOTE_ONLY -> {
-                                displayText = EsotericHighRiskSentenceFilter.quoteOnlyText(citations)
+                                if (locatedCitations.isEmpty() ||
+                                    EsotericHighRiskSentenceFilter.verdict(text, locatedCitations) ==
+                                    EsotericHighRiskSentenceFilter.Verdict.DROP
+                                ) {
+                                    logDrop("HIGH_RISK_QUOTE_UNLOCATED", anchorIds)
+                                    droppedSentences++
+                                    continue
+                                }
+                                displayCitations = locatedCitations.toList()
+                                displayText = EsotericHighRiskSentenceFilter.quoteOnlyText(displayCitations)
                                 quoteOnly = true
                             }
                             EsotericHighRiskSentenceFilter.Verdict.DROP -> {
@@ -1461,7 +1476,7 @@ internal fun checkedStancePayload(
                             }
                         }
                     }
-                    keptLabeled += Triple(label, CheckedStanceSentence(displayText, citations, anchorIds), quoteOnly)
+                    keptLabeled += Triple(label, CheckedStanceSentence(displayText, displayCitations, anchorIds), quoteOnly)
                 }
 
                 // TON-2003：只出原句的句子，若其出处已被本段保留的解释句或前面已显示的句子覆盖，就不再重复显示

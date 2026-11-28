@@ -793,6 +793,24 @@ class StanceExplanationTest {
         val dupKept = keptOf(dup)
         assertEquals(listOf("书中写大厅里有七盏灯。", "书中原话：“$s2”"), dupKept.map { it.text })
         assertEquals(1, dup.droppedSentences)
+
+        // 6. 只给锚点、没有具体引句：整块出处不能拿来当「书中原话」，整句丢弃，不把同块无关句一起显示或高亮
+        val anchorOnly = assertNotNull(
+            checkedStancePayload(
+                payload = """{"paragraphs": [{"layer": "book", "sentences": [{"text": "书中写大厅里共有七盏灯。", "anchors": ["S1"]}]}], "boundary": "high_risk"}""",
+                pack = pack,
+                stance = BookStance.ESOTERIC,
+                guards = setOf(BookStanceGuard.ESOTERIC),
+                forceHighRisk = true,
+            ),
+        )
+        assertEquals(0, keptOf(anchorOnly).size)
+        assertEquals(1, anchorOnly.droppedSentences)
+
+        // 7. 明确引句时只显示并高亮被定位的那一句
+        val located = keptOf(run("书中写大厅里共有七盏灯。" to s1)).single()
+        assertEquals(0, located.citations.single().startUtf16)
+        assertEquals(s1.length, located.citations.single().endUtf16)
     }
 
     /**

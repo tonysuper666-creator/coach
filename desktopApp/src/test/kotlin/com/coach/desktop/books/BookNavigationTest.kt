@@ -181,6 +181,66 @@ class BookNavigationTest {
         }
     }
 
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun tocHeaderCountsOnlyBodyChaptersWhenFrontMatterAndGlossaryPresent() {
+        val pages = (1..12).map { p ->
+            when (p) {
+                1 -> BookPage(1, "Preface\nAbout OpenStax")
+                2 -> BookPage(2, "4. Additional resources")
+                3 -> BookPage(3, "5. About the authors")
+                4 -> BookPage(4, "Chapter 1. Welcome\n1.1 Intro\n" + "Body prose one. ".repeat(12))
+                5 -> BookPage(5, "Glossary\nTerm A definition. ".repeat(10))
+                6 -> BookPage(6, "Chapter 2. Markets\n2.1 Supply\n" + "Body prose two. ".repeat(12))
+                7 -> BookPage(7, "Glossary\nTerm B definition. ".repeat(10))
+                8 -> BookPage(8, "Chapter 3. Growth\n3.1 Capital\n" + "Body prose three. ".repeat(12))
+                9 -> BookPage(9, "Glossary\nTerm C definition. ".repeat(10))
+                10 -> BookPage(10, "Solutions\nChapter 1\nAnswer 1.")
+                12 -> BookPage(12, "Index\nTerm A, 4")
+                else -> BookPage(p, "Body prose page $p. ".repeat(12))
+            }
+        }
+        val outline = listOf(
+            BookOutlineItem("Preface", 1, 1, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("4. Additional resources", 2, 2, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("5. About the authors", 2, 3, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Chapter 1. Welcome", 1, 4, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("1.1 Intro*", 2, 4, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Glossary", 2, 5, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Chapter 2. Markets", 1, 6, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("2.1 Supply*", 2, 6, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Glossary", 2, 7, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Chapter 3. Growth", 1, 8, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("3.1 Capital*", 2, 8, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Glossary", 2, 9, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Solutions", 1, 10, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Chapter 1", 2, 10, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Index", 1, 12, HeadingSource.PDF_OUTLINE),
+        )
+        val structure = BookStructurePlanner.plan("openstax-ui-test", "OpenStax Sample", "pdf", pages, outline)
+        val book = Textbook("openstax-ui-test", "OpenStax Sample", "pdf", pages, readingPage = 4, structure = structure)
+
+        for (dark in listOf(false, true)) {
+            runSkikoComposeUiTest(size = Size(420f, 640f), density = Density(1f)) {
+                setContent {
+                    CoachTheme(dark) {
+                        Box(Modifier.fillMaxSize()) {
+                            ImmersiveTocDrawer(
+                                visible = true, availableWidth = 420.dp, book = book,
+                                currentPage = 4, currentAnchor = book.bodyStart,
+                                currentChapterId = book.tocNodes.first { it.kind == TocNodeKind.CHAPTER }.id,
+                                bodyStart = book.bodyStart, bodyStartCorrected = false, bookmarks = emptyList(),
+                                busy = false, onJumpPage = {}, onJumpToc = {}, onToggleBookmark = {},
+                                onSaveBodyStart = {}, onReorganizeSections = null, onClose = {},
+                            )
+                        }
+                    }
+                }
+                onNodeWithTag("toc-structure-summary").assertTextEquals("共 3 章，正文从第 4 页开始")
+                onNodeWithText("共 1 章", substring = true).assertDoesNotExist()
+            }
+        }
+    }
+
     private fun withTempBook(block: (Path, TextbookLibrary) -> Unit) {
         val root = Files.createTempDirectory("coach-native-navigation-")
         try {

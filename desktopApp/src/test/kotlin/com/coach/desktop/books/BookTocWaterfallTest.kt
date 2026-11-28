@@ -406,6 +406,59 @@ class BookTocWaterfallTest {
     }
 
     @Test
+    fun openStaxFrontMatterAndChapterGlossariesDoNotOccupyChapters() {
+        val pages = (1..14).map { p ->
+            when (p) {
+                1 -> BookPage(1, "Preface\n1. About OpenStax\n4. Additional resources\n5. About the authors")
+                2 -> BookPage(2, "Additional resources and author acknowledgments.")
+                3 -> BookPage(3, "Chapter 1. Welcome\n1.1 Foundations\n" + "Core chapter one prose. ".repeat(14))
+                5 -> BookPage(5, "Glossary\nkey term one definition. ".repeat(10))
+                6 -> BookPage(6, "Chapter 2. Markets\n2.1 Supply\n" + "Core chapter two prose. ".repeat(14))
+                8 -> BookPage(8, "Glossary\nkey term two definition. ".repeat(10))
+                9 -> BookPage(9, "Chapter 3. Growth\n3.1 Capital\n" + "Core chapter three prose. ".repeat(14))
+                11 -> BookPage(11, "Glossary\nkey term three definition. ".repeat(10))
+                12 -> BookPage(12, "Solutions\nChapter 1\n1. Answer A.")
+                14 -> BookPage(14, "Index\nCapital, 9\nSupply, 6")
+                else -> BookPage(p, "Substantive body discussion on page $p. ".repeat(14))
+            }
+        }
+        val flatOutline = listOf(
+            BookOutlineItem("Preface", 1, 1, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("1. About OpenStax", 1, 1, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("4. Additional resources", 1, 2, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("8. About the authors", 1, 2, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Glossary", 1, 2, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Chapter 1. Welcome", 1, 3, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("1.1 Foundations*", 2, 3, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Glossary", 2, 5, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Chapter 2. Markets", 1, 6, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("2.1 Supply*", 2, 6, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Glossary", 1, 8, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Chapter 3. Growth", 1, 9, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("3.1 Capital*", 2, 9, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Glossary", 2, 11, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Solutions", 1, 12, HeadingSource.PDF_OUTLINE),
+            BookOutlineItem("Index", 1, 14, HeadingSource.PDF_OUTLINE),
+        )
+        val structure = BookStructurePlanner.plan(bookId, "OpenStax Sample", "pdf", pages, flatOutline)
+        val book = Textbook(bookId, "OpenStax Sample", "pdf", pages, readingPage = 3, structure = structure)
+
+        val chapters = book.tocNodes.filter { it.kind == TocNodeKind.CHAPTER }
+        assertEquals(listOf("Chapter 1. Welcome", "Chapter 2. Markets", "Chapter 3. Growth"), chapters.map { it.title })
+        assertEquals(3, BookChapterResolver.chapters(book).size)
+        assertEquals(3, BookMapSkeleton.chapters(book).size)
+
+        val frontTitles = book.tocNodes.filter { it.kind == TocNodeKind.FRONT_MATTER }.map { it.title }
+        assertTrue("4. Additional resources" in frontTitles)
+        assertTrue("8. About the authors" in frontTitles)
+        assertEquals(TocNodeKind.FRONT_MATTER, book.tocNodes.first { it.title == "Glossary" && it.startPage == 2 }.kind)
+
+        val chapterGlossaries = book.tocNodes.filter { it.title == "Glossary" && it.startPage >= 3 }
+        assertEquals(3, chapterGlossaries.size)
+        assertTrue(chapterGlossaries.all { it.kind == TocNodeKind.SECTION })
+    }
+
+    @Test
     fun realPublicCorpusBookmarkedPdfsPreserveChaptersAndCollegePhysicsBodyCoverage() {
         val corpusEnv = System.getenv("COACH_MAP_PUBLIC_CORPUS")?.takeIf { it.isNotBlank() }
             ?: System.getenv("COACH_OPENSTAX_CORPUS")?.takeIf { it.isNotBlank() }
@@ -416,9 +469,38 @@ class BookTocWaterfallTest {
             corpusRoot.resolve("textbooks/openstax-biology/biology.pdf") to 47,
             corpusRoot.resolve("textbooks/openstax-intro-statistics/introductory-statistics.pdf") to 13,
             corpusRoot.resolve("textbooks/openstax-psychology/psychology.pdf") to 16,
+            corpusRoot.resolve("textbooks/openstax-economics-2e/principles-of-economics-2e.pdf") to 34,
             corpusRoot.resolve("textbooks/openstax-sociology-2e/introduction-to-sociology-2e.pdf") to 21,
         ).filter { java.nio.file.Files.isRegularFile(it.first) }
         if (!java.nio.file.Files.isRegularFile(physicsPdf) && otherBookmarkedPdfs.isEmpty()) return
+
+        val noiseChapterPattern = Regex("""(?i)\b(?:additional\s+resources?|about\s+the\s+authors?|the\s+authors?|glossary|preface|solutions)\b""")
+        fun assertOpenStaxClean(book: Textbook, expectedChapters: Int, label: String) {
+            val chapterNodes = book.tocNodes.filter { it.kind == TocNodeKind.CHAPTER }
+            assertEquals("$label: CHAPTER count", expectedChapters, chapterNodes.size)
+            assertEquals("$label: BookChapterResolver count", expectedChapters, BookChapterResolver.chapters(book).size)
+            assertEquals("$label: BookMapSkeleton count", expectedChapters, BookMapSkeleton.chapters(book).size)
+            assertTrue(
+                "$label: front/glossary noise leaked into CHAPTER: ${chapterNodes.filter { noiseChapterPattern.containsMatchIn(it.title) }}",
+                chapterNodes.none { noiseChapterPattern.containsMatchIn(it.title) },
+            )
+            val frontCandidates = book.tocNodes.filter {
+                it.title.contains("additional resources", ignoreCase = true) ||
+                    it.title.contains("about the authors", ignoreCase = true) ||
+                    it.title.endsWith("the Authors", ignoreCase = true)
+            }
+            assertTrue(
+                "$label: front-matter nodes must stay FRONT_MATTER: $frontCandidates",
+                frontCandidates.all { it.kind == TocNodeKind.FRONT_MATTER },
+            )
+            val chapterGlossaries = book.tocNodes.filter {
+                it.title.equals("Glossary", ignoreCase = true) && it.startPage >= BookMapSkeleton.bodyStartPage(book)
+            }
+            assertTrue(
+                "$label: chapter Glossary nodes must be SECTION, never CHAPTER/BACK_MATTER: $chapterGlossaries",
+                chapterGlossaries.all { it.kind == TocNodeKind.SECTION },
+            )
+        }
 
         val tempRoot = java.nio.file.Files.createTempDirectory("coach-bookmarked-pdfs-")
         try {
@@ -429,8 +511,7 @@ class BookTocWaterfallTest {
                 val indexed = library.indexBookTier1(staged.book.id)
                 val reloaded = library.book(indexed.id)
                 assertEquals(HeadingSource.PDF_OUTLINE.name, reloaded.structure?.source)
-                assertEquals(34, reloaded.tocNodes.count { it.kind == TocNodeKind.CHAPTER })
-                assertEquals(34, BookChapterResolver.chapters(reloaded).size)
+                assertOpenStaxClean(reloaded, 34, physicsPdf.fileName.toString())
                 assertTrue("Expected lesson count to match full-book outline scale, got ${reloaded.lessons.size}", reloaded.lessons.size >= 300)
                 val lastBodyPage = reloaded.tocNodes
                     .firstOrNull { it.kind == TocNodeKind.BACK_MATTER && it.startPage > 1400 }
@@ -459,16 +540,7 @@ class BookTocWaterfallTest {
                 )
                 val indexed = library.indexBookTier1(staged.book.id)
                 val reloaded = library.book(indexed.id)
-                assertEquals(
-                    "${pdf.fileName}: Tier 1 reloaded chapters must match PDF outline",
-                    expectedChapters,
-                    reloaded.tocNodes.count { it.kind == TocNodeKind.CHAPTER },
-                )
-                assertEquals(
-                    "${pdf.fileName}: BookChapterResolver chapters must match PDF outline",
-                    expectedChapters,
-                    BookChapterResolver.chapters(reloaded).size,
-                )
+                assertOpenStaxClean(reloaded, expectedChapters, pdf.fileName.toString())
             }
         } finally {
             tempRoot.toFile().deleteRecursively()

@@ -377,8 +377,18 @@ class LibraryCorpusTest {
                 val comparisons = searchLibrary(connection, LibraryQuery(kind = LibraryKind.COMPARISON, limit = 200))
                 val grounded = comparisons.filter { it.startUtf16 != null && it.quote.isNotBlank() }
                 val pending = comparisons.filter { COMPARISON_PENDING in (libraryDetailValues(it.detail)[LibraryStudyFields.CITE].orEmpty()) }
+                val noDialogue = comparisons.filter { COMPARISON_NO_DIALOGUE in (libraryDetailValues(it.detail)[LibraryStudyFields.CITE].orEmpty()) }
                 assertTrue(grounded.size >= 10, "grounded=${grounded.size}")
                 assertEquals(1, pending.size)
+                assertEquals(3, noDialogue.size)
+                noDialogue.forEach { hit ->
+                    assertEquals(COMPARISON_NO_DIALOGUE, hit.primary)
+                    assertEquals("", hit.quote)
+                    assertEquals(null, hit.page)
+                    assertEquals(null, hit.startUtf16)
+                    assertEquals(null, hit.endUtf16)
+                    assertFalse(stageLibraryJump(library, hit))
+                }
                 pending.forEach { hit ->
                     assertEquals("", hit.quote)
                     assertEquals(null, hit.page)
@@ -461,6 +471,8 @@ class LibraryCorpusTest {
             assertTrue(comparisonText.contains("# 综述提纲"))
             assertTrue(comparisonText.contains("生长速度"))
             assertTrue(comparisonText.contains(COMPARISON_PENDING))
+            assertTrue(comparisonText.contains(COMPARISON_NO_DIALOGUE))
+            assertFalse(comparisonText.contains("$COMPARISON_NO_DIALOGUE（$COMPARISON_PENDING）"))
             assertTrue(comparisonText.contains("这篇用自己的话概括了主张"))
             val sayingFile = files.first { Files.readString(it).contains("独有说法遮阴对照句") }
             val sayingText = Files.readString(sayingFile)

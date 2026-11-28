@@ -194,6 +194,65 @@ class LiteratureScaffoldNoiseTest {
             root.toFile().deleteRecursively()
         }
     }
+
+    @Test fun epubCourseMaterialsBuildStationsAndJumpWithHighlight() {
+        val dir = Files.createTempDirectory("coach-epub-station-jump-")
+        try {
+            val epub = dir.resolve("novel.epub")
+            val containerXml = """<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="epub/package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"""
+            val opf = """<?xml version="1.0" encoding="utf-8"?>
+                <package xmlns="http://www.idpf.org/2007/opf" unique-identifier="uid" version="3.0">
+                    <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Epub Follow Sample</dc:title><dc:identifier id="uid">epub-follow-1</dc:identifier></metadata>
+                    <manifest>
+                        <item id="ch1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>
+                        <item id="ch2" href="text/ch2.xhtml" media-type="application/xhtml+xml"/>
+                    </manifest>
+                    <spine><itemref idref="ch1"/><itemref idref="ch2"/></spine>
+                </package>""".trimIndent()
+            val ch1Quote = "Elizabeth walked through the quiet garden before breakfast."
+            val ch2Quote = "Darcy read the letter twice beside the north window."
+            val ch1 = """<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><h2>Chapter I</h2><p>Introductory note.</p><p>$ch1Quote</p></body></html>"""
+            val ch2 = """<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><h2>Chapter II</h2><p>$ch2Quote</p></body></html>"""
+            java.util.zip.ZipOutputStream(Files.newOutputStream(epub)).use { z ->
+                fun put(name: String, content: String) {
+                    z.putNextEntry(java.util.zip.ZipEntry(name))
+                    z.write(content.toByteArray())
+                    z.closeEntry()
+                }
+                put("META-INF/container.xml", containerXml)
+                put("epub/package.opf", opf)
+                put("epub/text/ch1.xhtml", ch1)
+                put("epub/text/ch2.xhtml", ch2)
+            }
+            val library = TextbookLibrary(dir.resolve("library"))
+            val imported = library.importBook(epub)
+            val courseId = library.withCourseDatabase { db ->
+                CourseStore.createCourse(db, "EPUB 课程", materialBookIds = listOf(imported.id)).first
+            }
+            val detail = library.withCourseDatabase { db -> CourseStore.loadCourseDetail(db, courseId, library.clock) }
+            val followIds = LiteratureStationFollow.materialBookIds(detail)
+            assertEquals(listOf(imported.id), followIds)
+
+            val stations = LiteratureStationFollow.load(library, followIds)
+            assertTrue(stations.isNotEmpty(), "EPUB station list must not be empty")
+            val firstStation = stations.first()
+            assertEquals(ch1Quote, firstStation.quote)
+
+            val controller = TextbookController(library)
+            kotlinx.coroutines.runBlocking {
+                controller.jumpToMockSourcePage(courseId, firstStation.bookId, firstStation.page, firstStation.quote)
+            }
+            val ui = controller.state.value
+            assertEquals(BookScreen.READER, ui.screen)
+            assertEquals(firstStation.page, ui.page)
+            val jump = kotlin.test.assertNotNull(ui.pendingCourseJump)
+            assertEquals(ch1Quote, jump.text)
+            val rawPage = kotlin.test.assertNotNull(ui.book?.page(jump.page))
+            assertEquals(ch1Quote, rawPage.text.substring(jump.start, jump.end))
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
 }
 
 private fun page(number: Int, text: String) = BookPage(number, text, guideRegions = listOf(GuideRegion(text)))

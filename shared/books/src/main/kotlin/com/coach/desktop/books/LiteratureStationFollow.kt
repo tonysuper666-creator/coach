@@ -31,6 +31,11 @@ internal object LiteratureStationFollow {
         }
     }
 
+    fun materialBookIds(detail: CourseDetailSnapshot): List<String> =
+        detail.materials
+            .filter { it.format.equals("pdf", ignoreCase = true) || it.format.equals("epub", ignoreCase = true) }
+            .map { it.bookId }
+
     fun load(library: TextbookLibrary, bookIds: List<String>): List<LiteratureStation> =
         bookIds.flatMap { id ->
             val book = runCatching { library.literatureBook(id) }.getOrNull() ?: return@flatMap emptyList()

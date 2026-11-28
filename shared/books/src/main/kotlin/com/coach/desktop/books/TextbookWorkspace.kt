@@ -464,9 +464,7 @@ internal fun TextbookWorkspace(controller: TextbookController, drafts: AnswerDra
                                 courseUiPreferences.isSpoilerNoticeMuted(detail.courseId)
                             }
                             if (followCourse == detail.courseId) {
-                                val followIds = detail.materials
-                                    .filter { it.format.equals("pdf", ignoreCase = true) }
-                                    .map { it.bookId }
+                                val followIds = LiteratureStationFollow.materialBookIds(detail)
                                 LiteratureStationFollowPane(
                                     bookIds = followIds,
                                     load = { ids -> LiteratureStationFollow.load(controller.library, ids) },

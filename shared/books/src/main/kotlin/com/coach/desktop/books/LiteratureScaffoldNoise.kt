@@ -31,11 +31,11 @@ internal object LiteratureScaffoldNoise {
         """(?i)^(?:(?:the\s+)?error\s+bars?\s+(?:represent|show|indicate|denote)s?\b|(?:the\s+)?(?:dashed|dotted|solid)\s+lines?\s+(?:indicate|represent|show|denote)s?\b|\*+\s*(?:represents?|indicates?|denotes?)\s+(?:a\s+)?significant\s+difference\b)""",
     )
     private val publicationCue = Regex(
-        """(?i)openstax|creative commons|\bcc\s*by\b|rice university|openly licensed|\bisbn\b|all rights reserved|nonprofit based at|版权所有|图书在版编目|版权页""",
+        """(?i)openstax|creative commons|\bcc\s*by\b|rice university|openly licensed|\bisbn\b|all rights reserved|nonprofit based at|standard\s*ebooks|standardebooks\.org|project\s*gutenberg|league\s+of\s+moveable\s+type|\bimprinted\s+at\s+[A-Z][\p{L}'\-]+,\s+by\b|版权所有|图书在版编目|版权页""",
     )
     // Page-level front-matter cues exclude bare ISBNs so a References page citing books with ISBNs is not misclassified.
     private val frontMatterPublicationCue = Regex(
-        """(?i)openstax|creative commons|\bcc\s*by\b|rice university|openly licensed|all rights reserved|nonprofit based at|版权所有|图书在版编目|版权页""",
+        """(?i)openstax|creative commons|\bcc\s*by\b|rice university|openly licensed|all rights reserved|nonprofit based at|standard\s*ebooks|standardebooks\.org|project\s*gutenberg|版权所有|图书在版编目|版权页""",
     )
     private val errataCue = Regex(
         """(?i)\berrata\b|\berratum\b|勘误|更正说明|correction to suggest|submit it through the link on your book page""",

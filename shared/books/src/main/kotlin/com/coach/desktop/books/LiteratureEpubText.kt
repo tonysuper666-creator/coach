@@ -32,7 +32,7 @@ internal object LiteratureEpubText {
     private fun norm(t: String): String =
         t.replace("↩︎", " ").replace("↩", " ").replace(Regex("""\s+"""), " ").trim()
 
-    /** 从原 EPUB 里按 epub:type / role 收集尾注、脚注正文（注号在 li 上，段落本身不带编号）。 */
+    /** 从原 EPUB 里按 epub:type / role / id / class 收集尾注、脚注与版权出版页正文。 */
     fun noteTexts(epub: java.nio.file.Path): List<String> = runCatching {
         val out = mutableListOf<String>()
         java.util.zip.ZipFile(epub.toFile()).use { zip ->
@@ -42,19 +42,27 @@ internal object LiteratureEpubText {
                 val doc = runCatching { EpubXml.parse(zip.getInputStream(entry).use { it.readBytes() }) }.getOrNull() ?: continue
                 fun isNote(e: org.w3c.dom.Element): Boolean {
                     val types = (e.getAttribute("epub:type") + " " + e.getAttribute("role")).lowercase().split(Regex("""\s+"""))
+                    val classes = e.getAttribute("class").lowercase().split(Regex("""\s+"""))
+                    val id = e.getAttribute("id").lowercase()
                     return types.any { it in noteTypes } ||
-                        e.getAttribute("class").lowercase().split(Regex("""\s+""")).any { it in noteTypes }
+                        classes.any { it in noteTypes || it in boilerplateClasses } ||
+                        id in boilerplateIds
                 }
                 fun walk(node: org.w3c.dom.Node) {
                     if (node is org.w3c.dom.Element && isNote(node)) {
-                        // 整块是尾注容器时，逐个 li/p 收，避免把标题也当成注。
+                        // 整块是尾注或版权容器时，逐条收集非标题块，保留 li 内的 blockquote / cite 等子节点文本。
                         val parts = mutableListOf<org.w3c.dom.Element>()
                         fun leaves(x: org.w3c.dom.Node) {
                             for (i in 0 until x.childNodes.length) {
                                 val c = x.childNodes.item(i)
                                 if (c is org.w3c.dom.Element) {
                                     val nm = c.localName?.lowercase().orEmpty()
-                                    if (nm == "p" || nm == "li" && c.getElementsByTagName("p").length == 0) parts += c else leaves(c)
+                                    when {
+                                        isHeadingTag(nm) -> Unit
+                                        nm == "li" -> parts += c
+                                        nm in containerTags || hasNestedContainerOrHeading(c) -> leaves(c)
+                                        else -> parts += c
+                                    }
                                 }
                             }
                         }
@@ -70,7 +78,34 @@ internal object LiteratureEpubText {
         out.filter { it.isNotEmpty() }
     }.getOrDefault(emptyList())
 
-    private val noteTypes = setOf("endnote", "endnotes", "footnote", "footnotes", "rearnote", "rearnotes", "doc-endnote", "doc-endnotes", "doc-footnote")
+    private fun isHeadingTag(name: String): Boolean =
+        name.length == 2 && name[0] == 'h' && name[1] in '1'..'6'
+
+    private fun hasNestedContainerOrHeading(e: org.w3c.dom.Element): Boolean {
+        val stack = ArrayDeque<org.w3c.dom.Node>()
+        stack.addLast(e)
+        while (stack.isNotEmpty()) {
+            val cur = stack.removeLast()
+            for (i in 0 until cur.childNodes.length) {
+                val child = cur.childNodes.item(i)
+                if (child is org.w3c.dom.Element) {
+                    val nm = child.localName?.lowercase().orEmpty()
+                    if (nm in containerTags || isHeadingTag(nm)) return true
+                    stack.addLast(child)
+                }
+            }
+        }
+        return false
+    }
+
+    private val containerTags = setOf("ol", "ul", "li", "section", "nav", "article", "header", "footer")
+    private val boilerplateIds = setOf("pg-header", "pg-footer")
+    private val boilerplateClasses = setOf("pg-boilerplate", "pgheader", "pgfooter")
+    private val noteTypes = setOf(
+        "endnote", "endnotes", "footnote", "footnotes", "rearnote", "rearnotes",
+        "doc-endnote", "doc-endnotes", "doc-footnote",
+        "colophon", "doc-colophon", "imprint", "copyright-page", "doc-credits", "credits",
+    )
 
     fun clean(pageText: String, notes: List<String> = emptyList()): List<GuideRegion> {
         val blob = if (notes.isEmpty()) "" else notes.joinToString("\n")

@@ -1324,4 +1324,82 @@ class StanceExplanationTest {
             assertTrue(reply.str("text").contains("Synthetic pears"))
         }
     }
+
+    /**
+     * QA-Astra 首次验收退回回归（TON-2009）：
+     * 原书在语义复核期间变为不可见时，无论复核成功、HTTP 失败还是超时回退，
+     * 讲解与选段提问在生成最终回复前都必须复查 sourcesCurrent()，
+     * 返回既有失效提示与空出处，不得泄露含原文的引文或回答层。
+     */
+    @Test
+    fun stanceSemanticVerifyRechecksSourcesCurrentAcrossSuccessFailureAndTimeout() = runBlocking {
+        val bookHash = "4".repeat(64)
+        val canaryQuote = "SYNTHETIC_REVOKED_ORCHARD_CANARY_4242 grows only in autumn."
+        val pages = listOf(SourcePage("$bookHash:p1:0", 1, canaryQuote))
+        val generationJson = """
+            {"paragraphs":[{"layer":"book","sentences":[{"text":"合成秋梨只在秋天结果。","anchors":["S1"],"quote":"$canaryQuote"}]}],"boundary":null}
+        """.trimIndent()
+
+        data class RevocationCase(
+            val name: String,
+            val kind: String,
+            val verifyTimeoutMs: Long,
+            val configureSecondCall: (StubTutor) -> Unit,
+        )
+
+        val cases = listOf(
+            RevocationCase(
+                name = "ask_verify_success_revoked",
+                kind = "ask",
+                verifyTimeoutMs = 15_000L,
+                configureSecondCall = { stub -> stub.completion("""{"verdicts":[{"index":1,"verdict":"一致"}]}""") },
+            ),
+            RevocationCase(
+                name = "explain_verify_failure_revoked",
+                kind = "explain",
+                verifyTimeoutMs = 15_000L,
+                configureSecondCall = { stub -> stub.httpError(500) },
+            ),
+            RevocationCase(
+                name = "ask_verify_timeout_revoked",
+                kind = "ask",
+                verifyTimeoutMs = 200L,
+                configureSecondCall = { stub ->
+                    stub.stream(1_500L, """{"verdicts":[{"index":1,"verdict":"一致"}]}""", StubTutor.terminal("complete"), StubTutor.DONE)
+                },
+            ),
+        )
+
+        for (tc in cases) {
+            Harness(enableSemanticVerify = true, verifyTimeoutMs = tc.verifyTimeoutMs).use { h ->
+                h.stub.stream(1, generationJson, StubTutor.terminal("complete"), StubTutor.DONE)
+                tc.configureSecondCall(h.stub)
+                val checks = java.util.concurrent.atomic.AtomicInteger(0)
+                val fields = mutableListOf<Pair<String, Any?>>(
+                    "requestId" to "bb2009",
+                    "kind" to tc.kind,
+                    "stance" to "knowledge",
+                )
+                if (tc.kind == "ask") fields += "question" to "这段说了什么？"
+
+                val reply = h.reader.explain(
+                    device = "d",
+                    course = "library",
+                    input = json(*fields.toTypedArray()),
+                    quote = "SYNTHETIC_REVOKED_ORCHARD_CANARY_4242",
+                    pages = pages,
+                    scope = VisibleScope.learner(),
+                    sourcesCurrent = { checks.incrementAndGet() <= 3 },
+                )
+
+                assertEquals(2, h.stub.requests, "${tc.name}: 必须实际执行到复核阶段")
+                assertEquals(4, checks.get(), "${tc.name}: 复核结束后必须再次调用 sourcesCurrent()")
+                assertEquals("原文已变化或当前不可见，暂时无法确认。", reply.str("text"), tc.name)
+                assertTrue(reply.getValue("sources").jsonArray.isEmpty(), "${tc.name}: 失效后出处必须为空")
+                assertNull(reply["layers"], "${tc.name}: 失效后不得返回含引文的 layers")
+                assertFalse(canaryQuote in reply.toString(), "${tc.name}: 失效响应不得泄露原文")
+                assertFalse("合成秋梨" in reply.toString(), "${tc.name}: 失效响应不得泄露回答正文")
+            }
+        }
+    }
 }

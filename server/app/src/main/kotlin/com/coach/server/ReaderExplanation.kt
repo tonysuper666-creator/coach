@@ -394,6 +394,7 @@ class ReaderExplanation internal constructor(private val actor: LedgerActor, pri
                             checkedStance
                         }
                         if (request.cancelled.get()) { outcome = "cancelled"; return cancelledReply() }
+                        if (!sourcesCurrent()) return reply("原文已变化或当前不可见，暂时无法确认。")
                         val response = verifiedStance.toResponseJson((System.nanoTime() - started) / 1_000_000)
                         diagnostics?.citedAnchors = response["sources"]?.jsonArray?.size ?: 0
                         outcome = "complete"

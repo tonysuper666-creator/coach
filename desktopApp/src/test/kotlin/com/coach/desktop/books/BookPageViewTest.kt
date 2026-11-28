@@ -12,7 +12,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
@@ -435,35 +438,64 @@ class BookPageViewTest {
         assertEquals(expected2, state.anchor, "right edge tap must land on page 2 anchor")
     }
 
-    @Test fun farCitationJumpsShowTheHighlightedSentence() = runSkikoComposeUiTest(
-        size = Size(900f, 700f), density = Density(1f),
-    ) {
+    @Test fun farCitationJumpsShowTheHighlightedSentence() {
         val pages = (1..175).map { n ->
             BookPage(n, "第${n}章\n\n" + "开头的一段文字。".repeat(45) + "\n\n校验句$n。")
         }
         val book = Textbook("c".repeat(64), "分页校验", "epub", pages)
+        checkCitationJumps(book, listOf(93, 172).map { page ->
+            val raw = pages[page - 1].text
+            BookPassage(book.id, page, raw.indexOf("校验句"), raw.length, "校验句$page。")
+        })
+    }
+
+    @Test fun shijiMapJumpsDisplayBothRecordedRanges() {
+        val epub = System.getenv("COACH_SHIJI_EPUB")?.let(java.nio.file.Path::of)
+        org.junit.Assume.assumeTrue("Requires the local public Shiji EPUB", epub != null && Files.isRegularFile(epub))
+        val root = Files.createTempDirectory("coach-shiji-map-")
+        try {
+            val book = TextbookLibrary(root).importBook(requireNotNull(epub))
+            // The two primary map citations recorded on the public corpus in TON-1953.
+            val passages = listOf(Triple(93, 3804, 12), Triple(172, 2613, 34)).map { (page, start, length) ->
+                val text = requireNotNull(book.page(page)).text
+                BookPassage(book.id, page, start, start + length, text.substring(start, start + length))
+            }
+            checkCitationJumps(book, passages)
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    private fun checkCitationJumps(book: Textbook, passages: List<BookPassage>) = runSkikoComposeUiTest(
+        size = Size(900f, 700f), density = Density(1f),
+    ) {
         val state = BookPagingState(BookPageAnchor(1))
         var highlights by mutableStateOf(emptyMap<Int, List<IntRange>>())
         setContent { CoachTheme {
             BookPageView(book, state, highlights, onTurn = { state.move(it) }, readMode = BookReadMode.Scroll)
         } }
-        for (number in listOf(93, 172)) {
-            val sentence = "校验句$number。"
-            val text = pages[number - 1].text
+        for (passage in passages) {
             runOnIdle {
-                state.anchor = BookPageAnchor(number, text.indexOf(sentence))
-                highlights = mapOf(number to listOf(text.indexOf(sentence) until text.length))
+                state.anchor = BookPageAnchor(passage.page, passage.start)
+                highlights = mapOf(passage.page to listOf(passage.start until passage.end))
             }
+            val prefix = passage.text.take(5)
             waitUntil(timeoutMillis = 30_000) {
-                onAllNodesWithText(sentence, substring = true).fetchSemanticsNodes().any { node ->
-                    val textRuns = node.config.getOrNull(SemanticsProperties.Text).orEmpty()
-                    textRuns.any { run -> run.spanStyles.any { span ->
-                        span.item.background != androidx.compose.ui.graphics.Color.Unspecified &&
-                            sentence in run.text.substring(span.start, span.end)
-                    } } && node.boundsInRoot.height > 0f
+                onAllNodesWithText(prefix, substring = true, useUnmergedTree = true).fetchSemanticsNodes().any { node ->
+                    val layouts = mutableListOf<TextLayoutResult>()
+                    node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
+                    layouts.any { layout ->
+                        val run = layout.layoutInput.text
+                        run.spanStyles.any { span ->
+                            val offset = run.text.indexOf(prefix, span.start)
+                            span.item.background != Color.Unspecified && offset >= span.start &&
+                                offset + prefix.length <= span.end && node.boundsInRoot.contains(
+                                    layout.getBoundingBox(offset).center + node.positionInRoot,
+                                )
+                        }
+                    }
                 }
             }
-            onAllNodesWithText(sentence, substring = true).onFirst().assertIsDisplayed()
         }
     }
 

@@ -63,7 +63,8 @@ internal fun Citation.sourceIn(blocks: List<SourceBlock>): SourceBlock? {
     val offset = block.text.indexOf(quote)
     if (offset < 0) return null
     val start = block.start + offset
-    return block.copy(start = start, end = start + quote.length, text = quote)
+    val id = block.id.replaceAfterLast(':', start.toString())
+    return block.copy(id = id, start = start, end = start + quote.length, text = quote)
 }
 
 internal data class Explanation(

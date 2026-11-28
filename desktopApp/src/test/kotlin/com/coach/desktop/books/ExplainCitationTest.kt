@@ -78,6 +78,35 @@ class ExplainCitationTest {
         root.toFile().deleteRecursively()
     }
 
+    @Test fun clickingSentenceInsideSelectedBlockOpensItsExactPassage() {
+        val root = Files.createTempDirectory("explain-citation-selection-")
+        try {
+            val prefix = "Chapter opening.\n\n"
+            val lead = "A star 🌟 appeared. "
+            val quote = "The lantern glows."
+            val paragraph = lead + quote + " The night ends."
+            val book = Textbook("book", "Light", "epub", listOf(BookPage(25, prefix + paragraph)))
+            val chosen = SourceBlock("book:p25:${prefix.length}", 25, prefix.length,
+                prefix.length + paragraph.length, false, paragraph)
+            val consent = ExplainConsent(root).apply { allow(book.id) }
+            val explainer = FakeMac(root, listOf(chosen), quote)
+            var opened: BookPassage? = null
+            runSkikoComposeUiTest(size = Size(900f, 700f), density = Density(1f)) {
+                setContent { CoachTheme {
+                    BookExplainPanel(book, 25, consent, explainer, selection = chosen, onOpenOriginal = { opened = it })
+                } }
+                waitUntil(timeoutMillis = 20_000) { onAllNodes(hasTestTag("explain-button") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+                onNodeWithTag("explain-button").performClick()
+                waitUntil(timeoutMillis = 20_000) { onAllNodesWithTag("explain-citation").fetchSemanticsNodes().isNotEmpty() }
+                onNodeWithTag("explain-citation").performClick()
+                val start = prefix.length + lead.length
+                runOnIdle { assertEquals(BookPassage(book.id, 25, start, start + quote.length, quote), opened) }
+            }
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
     /** 先点第 2 段再点第 1 段（读者验收时的顺序），每次的标题和原文都要跟着换。 */
     private fun assertCitations(root: Path, book: Textbook, paragraphs: List<SourceBlock>,
         links: List<String>, titles: List<String>) {
@@ -120,15 +149,15 @@ class ExplainCitationTest {
     }
 
     /** 服务端给两条出处：同一页（章）第 1 段和第 2 段。 */
-    private class FakeMac(home: Path, private val cited: List<SourceBlock>) :
+    private class FakeMac(home: Path, private val cited: List<SourceBlock>, private val quote: String = "") :
         BookExplainer(DesktopConnectionSettings(home = home, environment = { null })) {
         override suspend fun load() {
             identity = DesktopIdentity("http://mac.test:18791", PairedCredentials("test-device", "test-token"))
             loaded = true
         }
         override suspend fun explain(chosen: SourceBlock, blocks: List<SourceBlock>, requestId: String): ExplainResult =
-            ExplainResult.Done(Explanation("第一段说光，第二段说水。【S1】【S2】",
-                cited.mapIndexed { index, block -> Citation("S${index + 1}", block.id, block.page) }, 12))
+            ExplainResult.Done(Explanation("讲解。" + cited.indices.joinToString("") { "【S${it + 1}】" },
+                cited.mapIndexed { index, block -> Citation("S${index + 1}", block.id, block.page, quote) }, 12))
         override suspend fun explainSectionGuide(context: ExplainSectionContext, bookPages: Int, requestId: String): SectionGuideResult {
             val exp = Explanation("第一段说光，第二段说水。【S1】【S2】",
                 cited.mapIndexed { index, block -> Citation("S${index + 1}", block.id, block.page) }, 12)

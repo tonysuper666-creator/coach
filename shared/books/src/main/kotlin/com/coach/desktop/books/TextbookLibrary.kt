@@ -1073,7 +1073,10 @@ internal class TextbookLibrary(
                     BookText.decode(Files.readAllBytes(stage)), book, source.toAbsolutePath().parent,
                 )
                 "md" -> MarkdownBookImages.attach(
-                    BookText.decode(Files.readAllBytes(stage)), book, source.toAbsolutePath().parent, control,
+                    BookText.stripSourceAttributionLines(BookText.decode(Files.readAllBytes(stage))),
+                    book,
+                    source.toAbsolutePath().parent,
+                    control,
                 )
                 else -> book
             }
@@ -2116,21 +2119,31 @@ internal class TextbookLibrary(
      * Keep this OCR transcript local to the guide so existing highlights retain their original offsets. */
     fun literatureBook(bookId: String): Textbook {
         val source = book(bookId)
-        if (source.format == "epub") {
-            require(source.indexState == "READY") { "请等待 EPUB 导入完成。" }
-            val notes = LiteratureEpubText.noteTexts(original(bookId, "epub"))
-            val epubPages = source.pages.map { page ->
-                val regions = LiteratureEpubText.clean(page.text, notes)
+        if (source.format == "epub" || source.format == "txt" || source.format == "md") {
+            require(source.indexState == "READY") {
+                if (source.format == "epub") "请等待 EPUB 导入完成。" else "请等待文本导入完成。"
+            }
+            val notes = if (source.format == "epub") LiteratureEpubText.noteTexts(original(bookId, "epub")) else emptyList()
+            val textPages = source.pages.map { page ->
+                val regions = if (source.format == "epub") {
+                    LiteratureEpubText.clean(page.text, notes)
+                } else {
+                    page.text.replace("\r\n", "\n").replace('\r', '\n')
+                        .split(Regex("""\n{2,}"""))
+                        .map(String::trim)
+                        .filter(String::isNotEmpty)
+                        .map { GuideRegion(it) }
+                }
                 page.copy(text = regions.joinToString("\n\n") { it.text }, textLayout = null, guideRegions = regions)
             }
-            val epubMeta = LiteratureMetadata.extract(
+            val meta = LiteratureMetadata.extract(
                 pdf = null,
                 bookId = source.id,
                 storedTitle = source.title,
                 sourceFilename = sourceFilename(bookId),
-                firstPagesText = source.pages.take(2).map { it.text }.ifEmpty { epubPages.take(2).map { it.text } },
+                firstPagesText = source.pages.take(2).map { it.text }.ifEmpty { textPages.take(2).map { it.text } },
             )
-            return source.copy(pages = epubPages, literatureMeta = epubMeta)
+            return source.copy(pages = textPages, literatureMeta = meta)
         }
         require(source.format == "pdf" && source.indexState == "READY" && !source.hasPendingOcr) { "请等待 PDF 导入和扫描页识别完成。" }
         val filename = sourceFilename(bookId)
@@ -4022,7 +4035,7 @@ internal object TextbookExtraction {
             }
             require(marked.all { it.number > 0 } && marked.map { it.number }.distinct().size == marked.size) { "教材里的 PDF 页标记不完整或重复，无法确认页码。" }
             ExtractedBook(title, marked.ifEmpty {
-                val cleaned = clean(text)
+                val cleaned = BookText.stripSourceAttributionLines(clean(text))
                 require(cleaned.isNotBlank()) { "教材中没有文字。" }
                 if (CourseTranscriptParser.looksLikeTranscript(cleaned, format)) {
                     CourseTranscriptParser.extractToBookPages(cleaned, format)

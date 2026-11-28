@@ -203,7 +203,8 @@ internal fun planBookChapters(
         val trimmed = firstLine.trimStart()
         val indent = firstLine.length - trimmed.length
         val title = BookText.chapterTitle(trimmed) ?: return@mapNotNull null
-        if (hasAuthoritativeTocHeadings && BookStructurePlanner.inferTextHeadingLevel(title) != 1) {
+        val gluedMarkdownHeading = base > 0 && source[base - 1] != '\n' && trimmed.startsWith("#")
+        if (hasAuthoritativeTocHeadings && BookStructurePlanner.inferTextHeadingLevel(title) != 1 && !gluedMarkdownHeading) {
             return@mapNotNull null
         }
         (base + indent) to title

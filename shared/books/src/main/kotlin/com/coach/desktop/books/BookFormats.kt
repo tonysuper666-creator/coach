@@ -149,6 +149,18 @@ internal object BookText {
         return merged
     }
 
+    private val wikisourceAttributionLine = Regex(
+        """(?im)^[ \t]*(?:[〔\[（(]\s*)?(?:来源|來源|出处|出處)\s*[:：][^\r\n]*?https?://(?:[a-z0-9-]+\.)*wikisource\.org[^\r\n]*\r?\n?""",
+    )
+    private val excessBlankLines = Regex("""\n{3,}""")
+
+    internal fun stripSourceAttributionLines(text: String): String {
+        val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+        if (!wikisourceAttributionLine.containsMatchIn(normalized)) return text
+        return wikisourceAttributionLine.replace(normalized, "")
+            .replace(excessBlankLines, "\n\n")
+    }
+
     /** Optional section provenance uses offsets in clean(text), before its outer trim. */
     fun chapters(text: String, section: ((Int, List<BookPage>) -> Unit)? = null): List<BookPage> {
         val normalized = exposeInlineNumberedChapters(TextbookExtraction.clean(text))

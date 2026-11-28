@@ -430,4 +430,42 @@ class BookPageLayoutTest {
         assertNotNull(pressAnchor)
         assertTrue(topAnchor!!.offsetUtf16 < pressAnchor.offsetUtf16, "top anchor offset ${topAnchor.offsetUtf16} must precede press offset ${pressAnchor.offsetUtf16}")
     }
+
+    @Test fun markdownCollationSubheadingHidesHashesAcrossChapterAndPageBoundaries() = runSkikoComposeUiTest(density = Density(1f)) {
+        val raw = "# 古典對話錄\n\n## 學而第一\n\n師曰：「問學之道，日省其身而踐行不輟。」\n\n#### 校勘記\n\n[一] 別本或作「篤行」。\n\n## 爲政第二\n\n為政以德，譬如北辰居其所。"
+        val pages = BookText.chapters(raw)
+        val structure = BookStructurePlanner.plan("lunyu-layout", "古典對話錄", "txt", pages)
+        val trimmedSources = listOf(
+            BookPage(1, "# 古典對話錄"),
+            BookPage(2, "## 學而第一\n\n師曰：「問學之道，日省其身而踐行不輟。」"),
+            BookPage(3, "#### 校勘記\n\n[一] 別本或作「篤行」。"),
+            BookPage(4, "## 爲政第二\n\n為政以德，譬如北辰居其所。"),
+        )
+        var laidFresh = emptyList<BookLaidPage>()
+        var laidTrimmed = emptyList<BookLaidPage>()
+        setContent { CoachTheme {
+            val measurer = rememberTextMeasurer()
+            val type = BookPageTypography(
+                MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 33.sp),
+                SpanStyle(fontSize = 28.sp), SpanStyle(fontSize = 24.sp), 40.sp, 32.sp, 12.sp, 32.sp,
+            )
+            laidFresh = BookPageLayouter(measurer, LocalDensity.current, type)
+                .layout(pages, 594, 800, tocNodes = structure.tocNodes)
+            laidTrimmed = BookPageLayouter(measurer, LocalDensity.current, type)
+                .layout(trimmedSources, 594, 800, tocNodes = structure.tocNodes)
+        } }
+        waitForIdle()
+        for ((label, laid) in listOf("fresh" to laidFresh, "trimmed" to laidTrimmed)) {
+            val collationSheet = laid.firstOrNull { "校勘記" in it.text.text }
+            assertNotNull(collationSheet, "$label layout should contain 校勘記")
+            val idx = collationSheet.text.text.indexOf("#### ")
+            assertTrue(idx >= 0, "$label retains source offsets for #### ")
+            assertTrue(
+                collationSheet.text.spanStyles.any {
+                    it.start <= idx && it.end >= idx + 5 && it.item.color == androidx.compose.ui.graphics.Color.Transparent
+                },
+                "$label must hide #### prefix of 校勘記 instead of mixing raw Markdown into body text",
+            )
+        }
+    }
 }

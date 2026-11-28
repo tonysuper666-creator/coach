@@ -228,7 +228,7 @@ internal object LiteratureMetadata {
         val rawStem = (sourceFilename ?: storedTitle)
             .substringAfterLast('/')
             .substringAfterLast('\\')
-            .replace(Regex("""(?i)\.(?:pdf|epub)$"""), "")
+            .replace(Regex("""(?i)\.(?:pdf|epub|txt|md|markdown)$"""), "")
             .trim()
         val fileStem = rawStem.replace('_', ' ').replace(Regex("""\s+"""), " ").trim()
         val strippedStem = fileStem.replace(coursePrefix, "").trim().ifEmpty { fileStem }

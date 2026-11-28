@@ -23,6 +23,8 @@ internal fun LiteratureQuizSection(
     library: TextbookLibrary,
     onAllowExplain: (() -> Unit)? = null,
     onSource: (GuideExcerpt) -> Unit,
+    onRetry: (() -> Unit)? = null,
+    retryLabel: String = "重新生成选择题",
 ) {
     var picks by remember(quiz?.digest) { mutableStateOf<Map<Int, QuizPick>>(emptyMap()) }
     var errorText by remember(quiz?.digest) { mutableStateOf("") }
@@ -32,6 +34,7 @@ internal fun LiteratureQuizSection(
             errorText.isNotEmpty() -> errorText
             notice.isNotEmpty() -> notice
             busy -> "正在核对选择题…"
+            quiz == null && gaps.isEmpty() -> "这套导读还没有生成选择题。"
             else -> ""
         }
         if (status.isNotEmpty()) {
@@ -52,6 +55,12 @@ internal fun LiteratureQuizSection(
             Column(Modifier.fillMaxWidth().testTag("quiz-gaps"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 gaps.forEach { line -> Text(line, style = MaterialTheme.typography.bodySmall) }
             }
+        }
+        if (quiz == null && !busy && onRetry != null && onAllowExplain == null) {
+            PaperButton(
+                onClick = onRetry,
+                modifier = Modifier.testTag("quiz-retry"),
+            ) { Text(retryLabel) }
         }
         val current = quiz
         if (current != null) current.items.forEachIndexed { index, item ->
@@ -86,7 +95,12 @@ internal fun LiteratureQuizSection(
                             V7TextButton(
                                 onClick = { onSource(source) },
                                 modifier = Modifier.testTag(if (sourceIndex == 0) "quiz-source-$index" else "quiz-source-$index-$sourceIndex"),
-                            ) { Text("PDF 第 ${source.anchor.pdfPage} 页", style = MaterialTheme.typography.labelSmall) }
+                            ) {
+                                Text(
+                                    "${if (source.book.format == "epub") "" else "PDF "}第 ${source.anchor.pdfPage} 页",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
                         }
                     }
                 }

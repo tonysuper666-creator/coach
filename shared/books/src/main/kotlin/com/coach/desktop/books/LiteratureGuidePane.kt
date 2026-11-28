@@ -15,6 +15,12 @@ import com.coach.ui.v7.V7TextButton
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 
+private class QuizBatchException(
+    message: String,
+    val retryableBatchFailure: Boolean = false,
+    val keepPending: Boolean = false,
+) : IllegalStateException(message)
+
 @Composable
 internal fun LiteratureGuidePane(
     detail: CourseDetailSnapshot,
@@ -33,10 +39,15 @@ internal fun LiteratureGuidePane(
     var failures by remember(detail.courseId) { mutableStateOf<List<GuideItemFailure>>(emptyList()) }
     var busy by remember { mutableStateOf(true) }
     var notice by remember { mutableStateOf("") }
+    var activeGuideIds by remember(detail.courseId) { mutableStateOf<List<String>>(emptyList()) }
+    var activeGuidePrompts by remember(detail.courseId) { mutableStateOf<List<String>>(emptyList()) }
+    var activeGuideMetas by remember(detail.courseId) { mutableStateOf<Map<String, LiteraturePaperMeta>>(emptyMap()) }
     var quiz by remember(detail.courseId) { mutableStateOf<LiteratureQuizSet?>(null) }
     var quizGaps by remember(detail.courseId) { mutableStateOf<List<String>>(emptyList()) }
-    var quizNotice by remember { mutableStateOf("") }
+    var quizNotice by remember(detail.courseId) { mutableStateOf("") }
     var quizBusy by remember { mutableStateOf(false) }
+    var quizRetryLabel by remember(detail.courseId) { mutableStateOf("重新生成选择题") }
+    var quizJob by remember(detail.courseId) { mutableStateOf<Job?>(null) }
     val enabled = LocalReadingAiExplain.current
     val currentEnabled by rememberUpdatedState(enabled)
     val allowBookExplain = LocalAllowBookExplain.current
@@ -57,6 +68,16 @@ internal fun LiteratureGuidePane(
         }
     }
 
+    fun isRetryableQuizBatchFailure(response: CourseServerCallResult): Boolean {
+        if (response.trouble == ExplainTrouble.Unpaired ||
+            response.trouble == ExplainTrouble.Revoked ||
+            response.trouble == ExplainTrouble.ConsentRequired ||
+            response.trouble == ExplainTrouble.Unreachable
+        ) return false
+        val err = response.error.orEmpty()
+        return "批处理未完成" in err && "提交状态未明" !in err && "额度" !in err
+    }
+
     suspend fun pollModel(submission: JsonObject, ids: List<String>, paired: Any?): JsonObject {
         while (true) {
             check(explainer.identity == paired) { "连接已更换，请重新打开导读。" }
@@ -74,16 +95,20 @@ internal fun LiteratureGuidePane(
         prompts: List<String>,
         metaSnapshot: Map<String, LiteraturePaperMeta>,
         generate: Boolean,
+        forceRetry: Boolean = false,
         unlocked: Boolean = false,
     ) {
         quizBusy = true
         quizNotice = ""
         quizGaps = emptyList()
         pendingQuizConsentRetry = null
+        var currentKey: String? = null
+        var activeRevision = 0
         try {
             val books = withContext(Dispatchers.IO) { ids.map(library::literatureBook) }
             val input = withContext(Dispatchers.Default) { LiteratureInput(books, prompts, metaSnapshot) }
             val key = LiteratureGuideStore.digest(input.request())
+            currentKey = key
             val cached = withContext(Dispatchers.IO) {
                 library.withCourseDatabase { LiteratureQuizStore.cached(it, detail.courseId, key) }
             }
@@ -94,7 +119,28 @@ internal fun LiteratureGuidePane(
                     return
                 }
             }
-            if (!generate) return
+            val priorJob = withContext(Dispatchers.IO) {
+                library.withCourseDatabase { LiteratureQuizStore.jobState(it, detail.courseId, key) }
+            }
+            val resumePending = !generate && priorJob?.status == LiteratureQuizStore.STATUS_PENDING
+            if (!generate && !resumePending) {
+                quiz = null
+                if (priorJob != null) {
+                    quizGaps = priorJob.gaps
+                    quizNotice = priorJob.notice
+                    quizRetryLabel = "重新生成选择题"
+                } else {
+                    quizNotice = ""
+                    quizRetryLabel = "生成选择题"
+                }
+                return
+            }
+            activeRevision = when {
+                priorJob?.status == LiteratureQuizStore.STATUS_PENDING -> priorJob.revision
+                forceRetry && priorJob != null -> priorJob.revision + 1
+                generate && priorJob != null -> priorJob.revision + 1
+                else -> 0
+            }
             if (!((currentEnabled || unlocked) && ids.all(consent::allowed))) {
                 throw GuideExplainDisabledException(QUIZ_EXPLAIN_DISABLED)
             }
@@ -102,48 +148,124 @@ internal fun LiteratureGuidePane(
             val paired = explainer.identity
             val ocr = CachingOcrVerifier(object : LiteratureOcrVerifier {
                 override fun ocrPageText(book: Textbook, pdfPage: Int): String =
-                    library.ocrPdfPageForGuide(book.id, pdfPage)
+                    if (book.format == "epub") book.page(pdfPage)?.text.orEmpty()
+                    else library.ocrPdfPageForGuide(book.id, pdfPage)
                 override fun ocrQuoteCropText(book: Textbook, pdfPage: Int, quote: String): String? =
-                    library.ocrPdfQuoteCropForGuide(book.id, pdfPage, quote)
+                    if (book.format == "epub") null
+                    else library.ocrPdfQuoteCropForGuide(book.id, pdfPage, quote)
             })
+
+            suspend fun persistPending(revision: Int, pendingNotice: String) {
+                withContext(Dispatchers.IO) {
+                    library.withCourseDatabase {
+                        LiteratureQuizStore.saveJobState(
+                            db = it,
+                            course = detail.courseId,
+                            digest = key,
+                            status = LiteratureQuizStore.STATUS_PENDING,
+                            revision = revision,
+                            notice = pendingNotice,
+                        )
+                    }
+                }
+            }
+
             suspend fun poll(submission: JsonObject): JsonObject {
+                var sawPending = resumePending
+                var transientErrors = 0
                 while (true) {
                     check(explainer.identity == paired) { "连接已更换，请重新打开导读。" }
                     if (!ids.all(consent::allowed)) throw GuideExplainDisabledException(QUIZ_EXPLAIN_DISABLED)
                     val response = explainer.literatureQuiz(submission)
-                    val result = response.body ?: error(response.error ?: "连接失败，请重试。")
+                    val result = response.body
+                    if (result == null) {
+                        if (sawPending && response.trouble == ExplainTrouble.Unreachable && transientErrors < 2) {
+                            transientErrors++
+                            quizNotice = "连接暂时中断，正在重新查询选择题批处理进度…"
+                            delay(3000L * transientErrors)
+                            continue
+                        }
+                        throw QuizBatchException(
+                            message = response.error ?: "连接失败，请重试。",
+                            retryableBatchFailure = isRetryableQuizBatchFailure(response),
+                            keepPending = sawPending && response.trouble == ExplainTrouble.Unreachable,
+                        )
+                    }
+                    transientErrors = 0
                     if ((result["pending"] as? JsonPrimitive)?.booleanOrNull != true) return result
+                    sawPending = true
                     quizNotice = "选择题正在批处理。可以离开，回来后接着查看。"
                     delay((result["retryAfterMs"] as? JsonPrimitive)?.longOrNull?.coerceIn(1000, 60000) ?: 60000)
                 }
             }
-            quizNotice = "正在生成选择题…"
-            val initial = withContext(Dispatchers.Default) { LiteratureQuiz.request(input) }
-            val firstReply = poll(initial.json)
-            quizNotice = "正在用本地 OCR 核对选择题出处…"
-            val first = withContext(Dispatchers.IO) { LiteratureQuiz.verify(initial.pool, firstReply, ocr) }
-            var resolution = LiteratureQuiz.resolve(input, first, null)
-            var calls = 1
-            if (resolution.saved == null) {
-                val repair = withContext(Dispatchers.Default) { LiteratureQuiz.repairRequest(input, first) }
-                if (repair != null) {
-                    quizNotice = "有的思考题还不足两道，正在补问一次…"
-                    val repairReply = poll(repair.json)
-                    val second = withContext(Dispatchers.IO) { LiteratureQuiz.verify(repair.pool, repairReply, ocr, repair.slots) }
-                    resolution = LiteratureQuiz.resolve(input, first, second)
-                    calls = 2
+
+            var autoRetried = false
+            lateinit var resolution: QuizResolution
+            var calls = 0
+            while (true) {
+                persistPending(activeRevision, "选择题正在批处理。可以离开，回来后接着查看。")
+                quizNotice = when {
+                    autoRetried -> "上次选择题批处理中断，正在自动重试一次…"
+                    resumePending -> "正在恢复选择题批处理进度…"
+                    else -> "正在生成选择题…"
+                }
+                try {
+                    val initial = withContext(Dispatchers.Default) { LiteratureQuiz.request(input, revision = activeRevision) }
+                    val firstReply = poll(initial.json)
+                    quizNotice = "正在用本地 OCR 核对选择题出处…"
+                    val first = withContext(Dispatchers.IO) { LiteratureQuiz.verify(initial.pool, firstReply, ocr) }
+                    resolution = LiteratureQuiz.resolve(input, first, null)
+                    calls = 1
+                    if (resolution.saved == null) {
+                        val repair = withContext(Dispatchers.Default) {
+                            LiteratureQuiz.repairRequest(input, first, revision = activeRevision)
+                        }
+                        if (repair != null) {
+                            quizNotice = "有的思考题还不足两道，正在补问一次…"
+                            val repairReply = poll(repair.json)
+                            val second = withContext(Dispatchers.IO) {
+                                LiteratureQuiz.verify(repair.pool, repairReply, ocr, repair.slots)
+                            }
+                            resolution = LiteratureQuiz.resolve(input, first, second)
+                            calls = 2
+                        }
+                    }
+                    break
+                } catch (e: QuizBatchException) {
+                    if (e.retryableBatchFailure && !autoRetried) {
+                        autoRetried = true
+                        activeRevision += 1
+                        continue
+                    }
+                    throw e
                 }
             }
+
             val saved = resolution.saved
             withContext(Dispatchers.IO) {
                 LiteratureQuizDiagnostics.write(
                     library.directory, detail.courseId, key, calls, saved != null, resolution.gaps,
                 )
-                if (saved != null) library.withCourseDatabase { LiteratureQuizStore.save(it, detail.courseId, saved) }
+                library.withCourseDatabase { db ->
+                    if (saved != null) {
+                        LiteratureQuizStore.save(db, detail.courseId, saved)
+                    } else {
+                        LiteratureQuizStore.saveJobState(
+                            db = db,
+                            course = detail.courseId,
+                            digest = key,
+                            status = LiteratureQuizStore.STATUS_INCOMPLETE,
+                            revision = activeRevision,
+                            notice = "",
+                            gaps = resolution.gaps,
+                        )
+                    }
+                }
             }
             quiz = saved
             quizGaps = if (saved == null) resolution.gaps else emptyList()
             quizNotice = ""
+            quizRetryLabel = "重新生成选择题"
         } catch (e: CancellationException) {
             throw e
         } catch (e: GuideExplainDisabledException) {
@@ -153,13 +275,51 @@ internal fun LiteratureGuidePane(
                 ReadingSettings(library.directory).chooseAiExplain(true)
                 ids.forEach(consent::allow)
                 ids.firstOrNull()?.let { allowBookExplain?.invoke(it) }
-                scope.launch { openQuiz(ids, prompts, metaSnapshot, generate = true, unlocked = true) }
+                quizJob?.cancel()
+                quizJob = scope.launch {
+                    openQuiz(ids, prompts, metaSnapshot, generate = true, forceRetry = forceRetry, unlocked = true)
+                }
             }
         } catch (e: Exception) {
+            val msg = e.message ?: "选择题没有生成。"
+            val keepPending = (e as? QuizBatchException)?.keepPending == true
+            val keyToSave = currentKey
+            if (keyToSave != null) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        library.withCourseDatabase { db ->
+                            LiteratureQuizStore.saveJobState(
+                                db = db,
+                                course = detail.courseId,
+                                digest = keyToSave,
+                                status = if (keepPending) LiteratureQuizStore.STATUS_PENDING else LiteratureQuizStore.STATUS_FAILED,
+                                revision = activeRevision,
+                                notice = msg,
+                                gaps = emptyList(),
+                            )
+                        }
+                    }
+                }
+            }
             quiz = null
-            quizNotice = e.message ?: "选择题没有生成。"
+            quizNotice = msg
+            quizRetryLabel = if (keepPending) "继续获取选择题" else "重新生成选择题"
         } finally {
             quizBusy = false
+        }
+    }
+
+    fun launchQuiz(
+        ids: List<String>,
+        prompts: List<String>,
+        metaSnapshot: Map<String, LiteraturePaperMeta>,
+        generate: Boolean,
+        forceRetry: Boolean = false,
+        unlocked: Boolean = false,
+    ) {
+        quizJob?.cancel()
+        quizJob = scope.launch {
+            openQuiz(ids, prompts, metaSnapshot, generate = generate, forceRetry = forceRetry, unlocked = unlocked)
         }
     }
 
@@ -183,8 +343,11 @@ internal fun LiteratureGuidePane(
                 val restored = LiteratureInput.restoreStored(cached, books, prompts)
                 if (restored != null) {
                     guide = restored
+                    activeGuideIds = ids
+                    activeGuidePrompts = prompts
+                    activeGuideMetas = metaSnapshot
                     notice = ""
-                    openQuiz(ids, prompts, metaSnapshot, generate = false)
+                    launchQuiz(ids, prompts, metaSnapshot, generate = generate, unlocked = unlocked)
                     return
                 }
             }
@@ -226,7 +389,7 @@ internal fun LiteratureGuidePane(
             var finalCheck = firstCheck
             var completed = firstCheck.toComplete(books, prompts)
             if (completed == null) {
-                val repairInput = withContext(Dispatchers.Default) { input.buildRepair(firstCheck) }
+                val repairInput = withContext(Dispatchers.Default) { input.buildRepair(firstCheck, repairPass = 1) }
                 val repairReq = repairInput.request()
                 notice = "有 ${firstCheck.failures.size} 项未通过核验，正在定向补问（最多 1 次）…"
                 val repairReply = pollModel(repairReq, ids, paired)
@@ -244,6 +407,32 @@ internal fun LiteratureGuidePane(
                 )
                 finalCheck = merged
                 completed = merged.toComplete(books, prompts)
+            }
+            if (completed == null &&
+                finalCheck.failures.isNotEmpty() &&
+                finalCheck.failures.all { it.rule == "ocr_similarity_low" } &&
+                finalCheck.rejectedQuotes.size > firstCheck.rejectedQuotes.size
+            ) {
+                val ocrRepairInput = withContext(Dispatchers.Default) { input.buildRepair(finalCheck, repairPass = 2) }
+                if (ocrRepairInput.excerpts.isNotEmpty()) {
+                    val ocrRepairReq = ocrRepairInput.request()
+                    notice = "有 ${finalCheck.failures.size} 句引文 OCR 核验偏差，正在更换候选用句补核一次…"
+                    val ocrRepairReply = pollModel(ocrRepairReq, ids, paired)
+                    notice = "正在用本地 OCR 复核更换后的引文…"
+                    val (pass3Check, merged3) = withContext(Dispatchers.IO) {
+                        ocrRepairInput.verifyAndMerge(finalCheck, ocrRepairReply, ocr)
+                    }
+                    passes += GuidePassDiagnostic(
+                        pass = 3,
+                        mode = "ocr_repair",
+                        requestBytes = ocrRepairReq.toString().toByteArray().size,
+                        candidateCount = ocrRepairInput.excerpts.size,
+                        rawReply = ocrRepairReply,
+                        verification = pass3Check,
+                    )
+                    finalCheck = merged3
+                    completed = merged3.toComplete(books, prompts)
+                }
             }
 
             withContext(Dispatchers.IO) {
@@ -263,9 +452,12 @@ internal fun LiteratureGuidePane(
                     library.withCourseDatabase { LiteratureGuideStore.saveComplete(it, detail.courseId, key, input, stored) }
                 }
                 guide = completed
+                activeGuideIds = ids
+                activeGuidePrompts = prompts
+                activeGuideMetas = metaSnapshot
                 failures = emptyList()
                 notice = ""
-                openQuiz(ids, prompts, metaSnapshot, generate = true)
+                launchQuiz(ids, prompts, metaSnapshot, generate = true, unlocked = unlocked)
             } else {
                 guide = null
                 failures = finalCheck.failures
@@ -334,6 +526,9 @@ internal fun LiteratureGuidePane(
                 }
                 if (guide != null) {
                     V7TextButton({
+                        quizJob?.cancel()
+                        quizJob = null
+                        quizBusy = false
                         guide = null
                         failures = emptyList()
                         notice = ""
@@ -516,6 +711,18 @@ internal fun LiteratureGuidePane(
                         }
                     },
                     onSource = onSource,
+                    onRetry = {
+                        if (!quizBusy && activeGuideIds.isNotEmpty() && activeGuidePrompts.isNotEmpty()) {
+                            launchQuiz(
+                                ids = activeGuideIds,
+                                prompts = activeGuidePrompts,
+                                metaSnapshot = activeGuideMetas,
+                                generate = true,
+                                forceRetry = true,
+                            )
+                        }
+                    },
+                    retryLabel = quizRetryLabel,
                 )
             }
         }

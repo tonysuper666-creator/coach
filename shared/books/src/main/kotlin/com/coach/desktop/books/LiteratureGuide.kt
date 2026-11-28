@@ -245,8 +245,8 @@ internal class LiteratureInput(
         )
     }
 
-    /** Build a single targeted repair request containing ONLY failed items and top-30 relevant sentences per failed item. */
-    fun buildRepair(first: GuideVerification): LiteratureRepairInput {
+    /** Build a targeted repair request containing ONLY failed items and top-30 relevant sentences per failed item. */
+    fun buildRepair(first: GuideVerification, repairPass: Int = 1): LiteratureRepairInput {
         val needQuestion = first.question == null
         val needThread = first.thread == null
         val missingBookIds = books.map { it.id }.filter { it !in first.papers }
@@ -303,7 +303,7 @@ internal class LiteratureInput(
             })
         }
         val selected = pool.values.sortedWith(compareBy({ books.indexOf(it.book) }, { it.anchor.pdfPage }, { it.anchor.startUtf16 })).toMutableList()
-        while (selected.size > 1 && buildRequestJson(selected, mode = "repair", rev = revision + 1, repairSpec = repairSpec).toString().toByteArray().size > REQUEST_BYTE_BUDGET) {
+        while (selected.size > 1 && buildRequestJson(selected, mode = "repair", rev = revision + repairPass, repairSpec = repairSpec).toString().toByteArray().size > REQUEST_BYTE_BUDGET) {
             selected.removeAt(selected.lastIndex)
         }
         return LiteratureRepairInput(
@@ -314,6 +314,7 @@ internal class LiteratureInput(
             failedQuestionIndices = failedQuestionIndices,
             excerpts = selected,
             repairSpec = repairSpec,
+            repairPass = repairPass,
         )
     }
 
@@ -367,14 +368,15 @@ internal class LiteratureInput(
                 refOutcomes[ref] = res
                 return res
             }
-            var similarity = LiteratureTextNorm.bestContiguousSimilarity(a.quoteAnchor, ocrText)
-            if (similarity < LiteratureTextNorm.OCR_SIMILARITY_THRESHOLD) {
-                val cropOcr = runCatching { ocr.ocrQuoteCropText(excerpt.book, a.pdfPage, a.quoteAnchor) }.getOrNull()
-                if (!cropOcr.isNullOrBlank()) {
-                    similarity = maxOf(similarity, LiteratureTextNorm.bestContiguousSimilarity(a.quoteAnchor, cropOcr))
-                }
+            val initialSim = LiteratureTextNorm.bestContiguousSimilarity(a.quoteAnchor, ocrText)
+            val cropOcr = if (initialSim < LiteratureTextNorm.OCR_SIMILARITY_THRESHOLD) {
+                runCatching { ocr.ocrQuoteCropText(excerpt.book, a.pdfPage, a.quoteAnchor) }.getOrNull()
+            } else {
+                null
             }
-            val passed = similarity >= LiteratureTextNorm.OCR_SIMILARITY_THRESHOLD
+            val verdict = LiteratureTextNorm.verifyOcrQuote(a.quoteAnchor, ocrText, cropOcr)
+            val similarity = verdict.similarity
+            val passed = verdict.passed
             ocrChecks += GuideOcrCheck(ref, excerpt.book.id, a.pdfPage, similarity, passed)
             val res = if (passed) {
                 excerpt to "ok"
@@ -691,11 +693,12 @@ internal class LiteratureRepairInput(
     val failedQuestionIndices: List<Int>,
     val excerpts: List<GuideExcerpt>,
     private val repairSpec: JsonObject,
+    private val repairPass: Int = 1,
 ) {
     fun request(): JsonObject = parent.buildRequestJson(
         blocks = excerpts,
         mode = "repair",
-        rev = parent.revision + 1,
+        rev = parent.revision + repairPass,
         repairSpec = repairSpec,
     )
 

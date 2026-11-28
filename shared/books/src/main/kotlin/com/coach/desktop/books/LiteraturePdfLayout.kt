@@ -14,6 +14,7 @@ internal data class LiteraturePaperMeta(
 internal object LiteratureTextNorm {
     const val OCR_SIMILARITY_THRESHOLD = 0.98
     private val ligature = Regex("[\uFB00-\uFB06]")
+    private val mathAlnum = Regex("""[\x{1D400}-\x{1D7FF}]""")
     private val lineHyphen = Regex("""(?<=\p{L})[-\u2010\u2011]\s+(?=\p{Ll})""")
     private val whitespace = Regex("""\s+""")
     private val spaceBeforePunct = Regex("""\s+([,.;:!?])""")
@@ -51,10 +52,11 @@ internal object LiteratureTextNorm {
         return current.replace(whitespace, " ").trim()
     }
 
-    /** Normalize whitespace, line-break hyphens, ligatures, historical long-s, and typographic punctuation. */
+    /** Normalize whitespace, line-break hyphens, ligatures, math alphanumerics, historical long-s, and typographic punctuation. */
     fun normalize(s: String): String = s
         .replace("\u00AD", "")
         .replace(ligature) { Normalizer.normalize(it.value, Normalizer.Form.NFKC) }
+        .replace(mathAlnum) { Normalizer.normalize(it.value, Normalizer.Form.NFKC) }
         .replace(lineHyphen, "")
         .replace('\u017F', 's')
         .replace('\u2018', '\'')
@@ -68,6 +70,7 @@ internal object LiteratureTextNorm {
         .replace('\u2013', '-')
         .replace('\u2014', '-')
         .replace('\u2015', '-')
+        .replace('\u2212', '-')
         .replace('\uFF0C', ',')
         .replace('\uFF0E', '.')
         .replace('\uFF1B', ';')
@@ -126,6 +129,25 @@ internal object LiteratureTextNorm {
             }
         }
         return best.coerceIn(0.0, 1.0)
+    }
+
+    internal data class OcrQuoteVerdict(
+        val similarity: Double,
+        val passed: Boolean,
+    )
+
+    /**
+     * Independent OCR check for a candidate quote (TON-1712 strict 0.98 gate):
+     * passes only when normalized full-page 300 dpi OCR or targeted single-block crop OCR
+     * achieves contiguous similarity >= [OCR_SIMILARITY_THRESHOLD] (0.98).
+     * Quotes that remain below 0.98 are rejected so targeted repair selects another candidate.
+     */
+    fun verifyOcrQuote(quote: String, fullPageOcr: String, cropOcr: String?): OcrQuoteVerdict {
+        val fullSim = bestContiguousSimilarity(quote, fullPageOcr)
+        if (fullSim >= OCR_SIMILARITY_THRESHOLD) return OcrQuoteVerdict(fullSim, true)
+        val cropSim = if (!cropOcr.isNullOrBlank()) bestContiguousSimilarity(quote, cropOcr) else -1.0
+        val best = maxOf(fullSim, cropSim)
+        return OcrQuoteVerdict(best, best >= OCR_SIMILARITY_THRESHOLD)
     }
 }
 
@@ -1916,7 +1938,7 @@ internal object LiteraturePdfLayout {
                     val u = glyph.unicode
                     if (u.isNullOrEmpty() || u.all { it == ' ' || it == '\t' || it == '\r' || it == '\n' }) { flush(); continue }
                     val x = glyph.xDirAdj
-                    val h = glyph.heightDir.takeIf { it > 0f } ?: glyph.fontSizeInPt.coerceAtLeast(1f)
+                    val h = maxOf(glyph.heightDir, glyph.fontSizeInPt).coerceAtLeast(1f)
                     if (token.isNotEmpty() && x - end > glyph.widthOfSpace.coerceAtLeast(1f) * 0.6f) flush()
                     if (token.isEmpty()) { start = x; y = glyph.yDirAdj; height = h } else if (h > height) height = h
                     val direction = glyph.dir.toInt()
@@ -1942,22 +1964,97 @@ internal object LiteraturePdfLayout {
         val positiveHeights = words.map { it.height }.filter { it > 0f }.sorted()
         val bodyHeight = if (positiveHeights.isNotEmpty()) positiveHeights[positiveHeights.size / 2] else 10f
 
+        // Order words column-by-column on two-column pages so multi-line column quotes stay contiguous.
+        val orderedWords = run {
+            data class PlacedRow(val y: Float, val words: MutableList<PlacedWord>)
+            val rows = mutableListOf<PlacedRow>()
+            for (w in words.sortedBy { it.y }) {
+                val row = rows.lastOrNull()?.takeIf { abs(it.y - w.y) <= maxOf(1.5f, bodyHeight * 0.60f) }
+                if (row != null) row.words += w else rows += PlacedRow(w.y, mutableListOf(w))
+            }
+            rows.forEach { it.words.sortBy { w -> w.x } }
+            val visibleMinX = words.minOf { it.x }
+            val visibleMaxRight = words.maxOf { it.right }
+            val spanWidth = (visibleMaxRight - visibleMinX).coerceAtLeast(1f)
+            val halfGap = maxOf(3f, minOf(bodyHeight * 0.65f, spanWidth * 0.008f))
+            val gutter = (12..88).map { visibleMinX + spanWidth * it / 100f }.mapNotNull { cut ->
+                val left = words.filter { it.right <= cut - halfGap }
+                val right = words.filter { it.x >= cut + halfGap }
+                if (left.size < 3 || right.size < 3) return@mapNotNull null
+                val overlapTop = maxOf(left.minOf { it.y }, right.minOf { it.y })
+                val overlapBottom = minOf(left.maxOf { it.y }, right.maxOf { it.y })
+                if (overlapBottom - overlapTop < bodyHeight * 2) return@mapNotNull null
+                val overlapping = rows.filter { it.y in (overlapTop - bodyHeight)..(overlapBottom + bodyHeight) }
+                val support = minOf(
+                    overlapping.count { r -> r.words.any { it.right < cut } },
+                    overlapping.count { r -> r.words.any { it.x > cut } },
+                )
+                val crosses = overlapping.count { r -> r.words.any { it.right > cut - halfGap && it.x < cut + halfGap } }
+                val cleanTwoCol = overlapping.count { r ->
+                    r.words.any { it.right <= cut - halfGap } &&
+                        r.words.any { it.x >= cut + halfGap } &&
+                        r.words.none { it.right > cut - halfGap && it.x < cut + halfGap }
+                }
+                val pureTwoCol = support >= 3 && support > crosses * 5
+                val bandedTwoCol = cleanTwoCol >= 8 && cleanTwoCol * 3 >= overlapping.size
+                if (!pureTwoCol && !bandedTwoCol) return@mapNotNull null
+                val cleanRows = overlapping.filter { r -> r.words.none { it.right > cut - halfGap && it.x < cut + halfGap } }
+                val clearance = cleanRows.ifEmpty { overlapping }.map { r ->
+                    r.words.minOf { maxOf(it.x - cut, cut - it.right) }.coerceIn(0f, spanWidth * 0.12f)
+                }.average()
+                cut to clearance * maxOf(support - crosses, cleanTwoCol)
+            }.maxByOrNull { it.second }?.first
+            if (gutter == null) {
+                rows.flatMap { it.words }
+            } else {
+                val out = mutableListOf<PlacedWord>()
+                val colBuf = mutableListOf<PlacedRow>()
+                fun flushCols() {
+                    if (colBuf.isEmpty()) return
+                    val leftRows = colBuf.count { r -> r.words.any { (it.x + it.right) / 2 < gutter } }
+                    val rightRows = colBuf.count { r -> r.words.any { (it.x + it.right) / 2 >= gutter } }
+                    if (leftRows >= 3 && rightRows >= 3) {
+                        colBuf.forEach { r -> r.words.filterTo(out) { (it.x + it.right) / 2 < gutter } }
+                        colBuf.forEach { r -> r.words.filterTo(out) { (it.x + it.right) / 2 >= gutter } }
+                    } else {
+                        colBuf.forEach { out += it.words }
+                    }
+                    colBuf.clear()
+                }
+                for (row in rows) {
+                    val crossesRow = row.words.any { it.right > gutter - halfGap && it.x < gutter + halfGap }
+                    if (crossesRow) {
+                        flushCols()
+                        out += row.words
+                    } else {
+                        colBuf += row
+                    }
+                }
+                flushCols()
+                out
+            }
+        }
+
         // Match needle words sequentially against normalized word stream.
         val needleTokens = needle.lowercase().split(' ').filter { it.isNotEmpty() }
         if (needleTokens.size < 3) return null
-        val pageTokens = words.map { LiteratureTextNorm.normalize(it.text).lowercase() }
+        val pageTokens = orderedWords.map { LiteratureTextNorm.normalize(it.text).lowercase() }
         val firstKey = needleTokens.first()
         val lastKey = needleTokens.last()
+        val altLastKey = needleTokens.lastOrNull { it.count(Char::isLetter) >= 3 } ?: lastKey
         var bestSpan: IntRange? = null
         var bestScore = 0.0
         search@ for (i in pageTokens.indices) {
             if (!pageTokens[i].contains(firstKey) && !firstKey.contains(pageTokens[i])) continue
-            val maxEnd = minOf(words.size, i + needleTokens.size + 8)
-            val minEnd = minOf(words.size, i + maxOf(1, needleTokens.size - 4))
+            val maxEnd = minOf(orderedWords.size, i + needleTokens.size + 10)
+            val minEnd = minOf(orderedWords.size, i + maxOf(1, needleTokens.size - 4))
             for (j in minEnd..maxEnd) {
                 val endTok = pageTokens[j - 1]
-                if (!endTok.contains(lastKey) && !lastKey.contains(endTok)) continue
-                val joined = words.subList(i, j).joinToString(" ") { it.text }
+                val prevTok = if (j >= 2) pageTokens[j - 2] else ""
+                val endMatch = endTok.contains(lastKey) || lastKey.contains(endTok) ||
+                    (altLastKey != lastKey && (endTok.contains(altLastKey) || altLastKey.contains(endTok) || prevTok.contains(altLastKey)))
+                if (!endMatch) continue
+                val joined = orderedWords.subList(i, j).joinToString(" ") { it.text }
                 // Substring similarity can be perfect even if an earlier line starts
                 // with the same word. Prefer the span whose complete text is the quote.
                 if (LiteratureTextNorm.normalize(joined) == needle) {
@@ -1975,23 +2072,24 @@ internal object LiteraturePdfLayout {
         }
         val span = bestSpan ?: return null
         if (bestScore < 0.92) return null
-        val matched = words.subList(span.first, span.last + 1)
+        val matched = orderedWords.subList(span.first, span.last + 1)
         // Refuse to crop if matched words span a wide intra-line gap (> 1.5x bodyHeight).
         val matchedRows = mutableListOf<MutableList<PlacedWord>>()
         for (w in matched.sortedBy { it.y }) {
-            val row = matchedRows.lastOrNull()?.takeIf { abs(it.first().y - w.y) <= maxOf(1.5f, w.height * 0.4f) }
+            val row = matchedRows.lastOrNull()?.takeIf { abs(it.first().y - w.y) <= maxOf(1.5f, bodyHeight * 0.60f) }
             if (row != null) row += w else matchedRows += mutableListOf(w)
         }
         for (row in matchedRows) {
             row.sortBy { it.x }
-            if (row.zipWithNext().any { (a, b) -> b.x - a.right > bodyHeight * 1.5f }) return null
+            if (row.zipWithNext().any { (a, b) -> b.x - a.right > bodyHeight * 2.2f }) return null
         }
-        val padX = (bodyHeight * 2.0f / crop.width).coerceIn(0.015f, 0.06f)
-        val padY = (bodyHeight * 1.6f / crop.height).coerceIn(0.012f, 0.05f)
+        val padX = (bodyHeight * 1.4f / crop.width).coerceIn(0.01f, 0.04f)
+        val padTop = (bodyHeight * 0.30f / crop.height).coerceIn(0.003f, 0.012f)
+        val padBottom = (bodyHeight * 0.42f / crop.height).coerceIn(0.004f, 0.016f)
         val l = (matched.minOf { it.nx0 } - padX).coerceIn(0f, 1f)
-        val t = (matched.minOf { it.ny0 } - padY).coerceIn(0f, 1f)
+        val t = (matched.minOf { it.ny0 } - padTop).coerceIn(0f, 1f)
         val r = (matched.maxOf { it.nx1 } + padX).coerceIn(0f, 1f)
-        val b = (matched.maxOf { it.ny1 } + padY).coerceIn(0f, 1f)
+        val b = (matched.maxOf { it.ny1 } + padBottom).coerceIn(0f, 1f)
         if (r - l < 0.02f || b - t < 0.008f) return null
         return QuoteCropRect(l, t, r, b)
     }

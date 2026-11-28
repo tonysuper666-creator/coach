@@ -318,6 +318,79 @@ class LiteratureQuizTest {
         assertTrue(LiteraturePassages.extractCandidates(laidOut).any { "flowering plants" in it.anchor.quoteAnchor })
     }
 
+    @Test fun quizJobStatePersistsPendingAndFailureWithoutWritingCachedQuiz() {
+        val root = Files.createTempDirectory("coach-quiz-job-state-")
+        try {
+            val library = TextbookLibrary(root.resolve("library"))
+            val imported = (1..3).map { library.importBook(LiteratureGuideFixture.pdf(root, it)) }
+            val course = library.withCourseDatabase { db ->
+                CourseStore.createCourse(db, "批处理状态", CourseExamProfile(), imported.map { it.id }).first
+            }
+            val input = LiteratureInput(imported.map { library.literatureBook(it.id) }, questions)
+            val digest = LiteratureGuideStore.digest(input.request())
+            assertEquals(null, LiteratureQuiz.request(input, revision = 0).json["revision"])
+            assertEquals(2, LiteratureQuiz.request(input, revision = 2).json["revision"]?.jsonPrimitive?.int)
+
+            library.withCourseDatabase { db ->
+                LiteratureQuizStore.saveJobState(
+                    db, course, digest,
+                    status = LiteratureQuizStore.STATUS_PENDING,
+                    revision = 1,
+                    notice = "选择题正在批处理。",
+                )
+                assertNull(LiteratureQuizStore.cached(db, course, digest))
+                val pending = assertNotNull(LiteratureQuizStore.jobState(db, course, digest))
+                assertEquals(LiteratureQuizStore.STATUS_PENDING, pending.status)
+                assertEquals(1, pending.revision)
+
+                LiteratureQuizStore.saveJobState(
+                    db, course, digest,
+                    status = LiteratureQuizStore.STATUS_INCOMPLETE,
+                    revision = 1,
+                    notice = "",
+                    gaps = listOf("思考题 5：只有 1 道，还缺 1 道", "这套选择题没有保存。"),
+                )
+                val incomplete = assertNotNull(LiteratureQuizStore.jobState(db, course, digest))
+                assertEquals(LiteratureQuizStore.STATUS_INCOMPLETE, incomplete.status)
+                assertEquals(2, incomplete.gaps.size)
+                assertNull(LiteratureQuizStore.cached(db, course, digest))
+
+                LiteratureQuizStore.dropDigests(db, listOf(digest))
+                assertNull(LiteratureQuizStore.jobState(db, course, digest))
+            }
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun ocrVerificationNormalizesMathAndStrictlyEnforces098Threshold() {
+        // Unicode math italics (U+1D400..U+1D7FF) and minus sign (U+2212) normalize cleanly to >= 0.98.
+        val mathQuote = "First, each question q\uD835\uDC56 in \uD835\uDC44\uD835\uDC3A has score \u22120.15 across samples."
+        val ocrPlain = "First, each question qi in QG has score -0.15 across samples."
+        assertTrue(LiteratureTextNorm.verifyOcrQuote(mathQuote, ocrPlain, cropOcr = null).passed)
+
+        // Missing negation in full-page OCR (0.9529) paired with an unrelated crop (0.2000) MUST fail.
+        val negated = "The resulting change was not significant across all three cohorts in the field study."
+        val missingNot = negated.replace("not ", "")
+        val unrelatedCrop = "Measurements were repeated each morning."
+        val missingNotSim = LiteratureTextNorm.bestContiguousSimilarity(negated, missingNot)
+        val unrelatedCropSim = LiteratureTextNorm.bestContiguousSimilarity(negated, unrelatedCrop)
+        assertTrue(missingNotSim in 0.94..0.97, "Expected missing-negation full-page sim ~0.9529, got $missingNotSim")
+        assertTrue(unrelatedCropSim < 0.30, "Expected unrelated crop sim < 0.30, got $unrelatedCropSim")
+        val negatedVerdict = LiteratureTextNorm.verifyOcrQuote(negated, missingNot, unrelatedCrop)
+        assertFalse(negatedVerdict.passed, "Opposite-meaning quote missing 'not' must be rejected")
+
+        // A quote scoring 0.9673 (< 0.98) on both full-page and crop OCR MUST be rejected so repair picks another candidate.
+        val subThreshold = "The average difficulty of the generated exam items was compared using \u03B2\u0304AI \u2212 0.14 across all three cohorts in the field study."
+        val noisy0967 = "The average difficulty of the generated exam items was compared using Bar - 0.14 across all three cohorts in the field study."
+        val subSim = LiteratureTextNorm.bestContiguousSimilarity(subThreshold, noisy0967)
+        assertTrue(subSim in 0.95..0.979, "Expected sub-0.98 similarity, got $subSim")
+        assertFalse(LiteratureTextNorm.verifyOcrQuote(subThreshold, noisy0967, cropOcr = noisy0967).passed)
+
+        // Targeted crop OCR that reaches >= 0.98 still rescues a genuine quote when full-page OCR is noisy.
+        assertTrue(LiteratureTextNorm.verifyOcrQuote(negated, unrelatedCrop, cropOcr = negated).passed)
+    }
+
     private fun handInput(): LiteratureInput = LiteratureInput(
         listOf(
             regionBook("paper-a", listOf("Plot one contained flowering plants during the survey.")),

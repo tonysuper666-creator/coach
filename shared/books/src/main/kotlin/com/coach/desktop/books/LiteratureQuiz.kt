@@ -68,16 +68,16 @@ internal object LiteratureQuiz {
         """(?i)页眉|页脚|书目|参考文献|版权|jstor|下载于|作者是谁|哪一年|发表于哪|标题是什么|running\s*head|bibliography|page\s*header""",
     )
 
-    fun request(input: LiteratureInput): QuizRequest {
-        val pool = select(input, input.questions.indices.toList(), emptySet())
-        return QuizRequest(json = payload(input, pool, "initial", null), pool = pool)
+    fun request(input: LiteratureInput, revision: Int = 0): QuizRequest {
+        val pool = select(input, input.questions.indices.toList(), emptySet(), revision)
+        return QuizRequest(json = payload(input, pool, "initial", null, revision), pool = pool)
     }
 
     /** One targeted repair. Null when there is nothing left to ask or no sentences remain. */
-    fun repairRequest(input: LiteratureInput, first: QuizVerification): QuizRequest? {
+    fun repairRequest(input: LiteratureInput, first: QuizVerification, revision: Int = 0): QuizRequest? {
         val slots = planSlots(input.questions.size, first)
         if (slots.isEmpty()) return null
-        val pool = select(input, slots.keys.toList(), first.rejectedQuotes)
+        val pool = select(input, slots.keys.toList(), first.rejectedQuotes, revision)
         if (pool.isEmpty()) return null
         val spec = buildJsonObject {
             put("slots", buildJsonArray {
@@ -91,7 +91,7 @@ internal object LiteratureQuiz {
                 }
             })
         }
-        return QuizRequest(payload(input, pool, "repair", spec), pool, slots.keys)
+        return QuizRequest(payload(input, pool, "repair", spec, revision), pool, slots.keys)
     }
 
     fun verify(
@@ -267,7 +267,7 @@ internal object LiteratureQuiz {
         return ordered
     }
 
-    private fun select(input: LiteratureInput, indices: List<Int>, excluded: Set<String>): List<GuideExcerpt> {
+    private fun select(input: LiteratureInput, indices: List<Int>, excluded: Set<String>, revision: Int = 0): List<GuideExcerpt> {
         val candidatesByBook = input.allCandidatesByBook.mapValues { (_, excerpts) -> quizCandidates(excerpts) }
         val groups = indices.distinct().map { index ->
             LiteraturePassages.topAcrossBooksForQuestion(
@@ -298,16 +298,23 @@ internal object LiteratureQuiz {
                 }
             }
         }
-        while (chosen.size > 1 && payload(input, chosen, "initial", null).toString().toByteArray().size > REQUEST_BYTE_BUDGET) {
+        while (chosen.size > 1 && payload(input, chosen, "initial", null, revision).toString().toByteArray().size > REQUEST_BYTE_BUDGET) {
             chosen.removeAt(chosen.lastIndex)
         }
         return chosen
     }
 
-    private fun payload(input: LiteratureInput, blocks: List<GuideExcerpt>, mode: String, repair: JsonObject?): JsonObject =
+    private fun payload(
+        input: LiteratureInput,
+        blocks: List<GuideExcerpt>,
+        mode: String,
+        repair: JsonObject?,
+        revision: Int = 0,
+    ): JsonObject =
         buildJsonObject {
             put("kind", "literatureQuiz")
             put("mode", mode)
+            if (revision > 0) put("revision", revision)
             put("replyShape", REPLY_SHAPE)
             put("papers", input.papersJson())
             put("questions", JsonArray(input.questions.map(::JsonPrimitive)))
@@ -415,14 +422,15 @@ internal object LiteratureQuiz {
             ocrChecks += GuideOcrCheck(ref, excerpt.book.id, anchor.pdfPage, 0.0, false, detail)
             return (null to "ocr_unavailable:$detail").also { refOutcomes[ref] = it }
         }
-        var similarity = LiteratureTextNorm.bestContiguousSimilarity(anchor.quoteAnchor, ocrText)
-        if (similarity < LiteratureTextNorm.OCR_SIMILARITY_THRESHOLD) {
-            val crop = runCatching { ocr.ocrQuoteCropText(excerpt.book, anchor.pdfPage, anchor.quoteAnchor) }.getOrNull()
-            if (!crop.isNullOrBlank()) {
-                similarity = maxOf(similarity, LiteratureTextNorm.bestContiguousSimilarity(anchor.quoteAnchor, crop))
-            }
+        val initialSim = LiteratureTextNorm.bestContiguousSimilarity(anchor.quoteAnchor, ocrText)
+        val crop = if (initialSim < LiteratureTextNorm.OCR_SIMILARITY_THRESHOLD) {
+            runCatching { ocr.ocrQuoteCropText(excerpt.book, anchor.pdfPage, anchor.quoteAnchor) }.getOrNull()
+        } else {
+            null
         }
-        val passed = similarity >= LiteratureTextNorm.OCR_SIMILARITY_THRESHOLD
+        val verdict = LiteratureTextNorm.verifyOcrQuote(anchor.quoteAnchor, ocrText, crop)
+        val similarity = verdict.similarity
+        val passed = verdict.passed
         ocrChecks += GuideOcrCheck(ref, excerpt.book.id, anchor.pdfPage, similarity, passed)
         val result = if (passed) excerpt to "ok" else {
             rejected += LiteratureTextNorm.normalize(anchor.quoteAnchor)

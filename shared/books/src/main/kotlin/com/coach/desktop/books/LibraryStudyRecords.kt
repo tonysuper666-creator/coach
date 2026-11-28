@@ -117,10 +117,10 @@ private fun indexComparison(
         val book = books[bookId] ?: return@forEachIndexed
         if (anchor == null) anchor = book
         val label = rowLabel(row, book)
-        fun addCell(slot: String, index: Int, cell: JsonObject?) {
+        fun addCell(slot: String, index: Int, cell: JsonObject?, noDialogue: Boolean = false) {
             add(
                 comparisonCell(
-                    ids, digest, at, book, bookId, label, rowIndex, slot, index, cell, pages, books,
+                    ids, digest, at, book, bookId, label, rowIndex, slot, index, cell, pages, books, noDialogue,
                 ),
             )
         }
@@ -130,10 +130,11 @@ private fun indexComparison(
         if (concepts == null || concepts.isEmpty()) addCell("关键概念", 0, null)
         else concepts.forEachIndexed { index, item -> addCell("关键概念", index, item as? JsonObject) }
         val relations = row["relations"] as? JsonArray
-        if (relations == null || relations.isEmpty()) addCell("关系", 0, null)
+        if (relations == null || relations.isEmpty()) addCell("关系", 0, null, noDialogue = true)
         else relations.forEachIndexed { index, item ->
             val relation = item as? JsonObject
-            addCell("关系", index, relation?.get("cell") as? JsonObject)
+            val noDialogue = (relation?.get("noDialogue") as? JsonPrimitive)?.booleanOrNull == true
+            addCell("关系", index, relation?.get("cell") as? JsonObject, noDialogue = noDialogue)
         }
     }
     val home = anchor ?: return
@@ -175,11 +176,14 @@ private fun comparisonCell(
     cell: JsonObject?,
     pages: PageText,
     books: Map<String, LibraryBookHead>,
+    noDialogue: Boolean = false,
 ): LibraryRecord {
-    val written = notesOneLine(jsonText(cell, "text").orEmpty()).ifBlank { COMPARISON_PENDING }
+    val written = notesOneLine(jsonText(cell, "text").orEmpty()).ifBlank {
+        if (noDialogue) COMPARISON_NO_DIALOGUE else COMPARISON_PENDING
+    }
     val storedPending = (cell?.get("pending") as? JsonPrimitive)?.booleanOrNull == true
     val source = sourceOf(cell?.get("source") as? JsonObject)
-    val grounded = if (storedPending || source == null) null else {
+    val grounded = if (noDialogue || storedPending || source == null) null else {
         pages.ground(source.bookId, source.page, source.start, source.quote)?.let { range -> source to range }
     }
     val owner = grounded?.let { books[it.first.bookId] } ?: rowBook
@@ -187,7 +191,11 @@ private fun comparisonCell(
     val page = grounded?.first?.page
     val start = grounded?.second?.first
     val end = grounded?.second?.endExclusive()
-    val cite = if (grounded == null) COMPARISON_PENDING else "PDF 第 $page 页"
+    val cite = when {
+        noDialogue -> COMPARISON_NO_DIALOGUE
+        grounded == null -> COMPARISON_PENDING
+        else -> "PDF 第 $page 页"
+    }
     val detail = bullet(
         LibraryStudyFields.SLOT to slot,
         LibraryStudyFields.GROUP to digest,

@@ -444,6 +444,22 @@ object BookMapVerifyMain {
                     friend: String?,
                     device: String?,
                 ): BookMapBatchChunkOutcome {
+                    if (userPrompt.trimStart().startsWith("[")) {
+                        val evidence = json.parseToJsonElement(userPrompt).jsonArray
+                        val reviews = buildJsonArray {
+                            for (el in evidence) {
+                                val item = el.jsonObject
+                                add(
+                                    buildJsonObject {
+                                        put("id", item.getValue("id"))
+                                        put("result", "supported")
+                                    },
+                                )
+                            }
+                        }
+                        val resp = buildJsonObject { put("reviews", reviews) }.toString()
+                        return BookMapBatchChunkOutcome.Ready(resp, BridgeClient.HAIKU, 100, 50, 10L)
+                    }
                     val chRegex = Regex("""=== CHAPTER id=(\S+) num=(\d+) .*?===\n((?:\[\d+\|p\.\d+] .*\n)+)""")
                     val refRegex = Regex("""\[(\d+)\|p\.\d+]""")
                     val chaptersJson = buildJsonArray {
@@ -532,7 +548,7 @@ object BookMapVerifyMain {
                 val firstChapId = BookMapSkeleton.chapters(firstBook).first().tocNodeId
                 val renamed = firstBook.applyStructureEdit(StructureEdit.Rename(firstChapId, "Renamed Chapter 1"))
                 val reconciled = BookMapStore.load(lib, renamed)
-                check(reconciled != null && reconciled.chapters.first().title == "Renamed Chapter 1") {
+                check(reconciled != null && reconciled.primaryEvidenceReviewed && reconciled.chapters.first().title == "Renamed Chapter 1") {
                     "self-check skeleton rename reconciliation failed"
                 }
                 println("BOOK_MAP_VERIFY self-check OK")

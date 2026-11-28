@@ -361,6 +361,22 @@ class BackgroundOcrImportTest {
         } finally { root.toFile().deleteRecursively() }
     }
 
+    @Test fun completedScanPersistsTheRecoveredChapters() {
+        val root = Files.createTempDirectory("coach-ocr-chapters-")
+        try {
+            val file = scannedPdf(root.resolve("routes.pdf"), 4)
+            val prose = "The boats followed the western coast to avoid storms during the winter. ".repeat(12)
+            val replies = listOf("Publisher's note.\n$prose", "CHAPTER I.\nCOASTAL PORTS\n$prose",
+                "$prose\nCHAPTER II.\nRIVER TRADE\n$prose", prose).iterator()
+            val library = TextbookLibrary(root.resolve("library"), ocr = BookOcr { _, _ -> replies.next() })
+            val imported = library.importBook(file)
+            val reopened = TextbookLibrary(library.directory).book(imported.id)
+            assertEquals(listOf(2, 3), reopened.chapterSpans.map { it.firstPage })
+            assertTrue(reopened.chapterSpans.all { it.sectionIndices.isNotEmpty() })
+            assertTrue(reopened.lessons.all { it.firstPage >= 2 })
+        } finally { root.toFile().deleteRecursively() }
+    }
+
     @Test fun restartResumesFromBreakpointWithoutRepeatingCompletedPagesAndHandlesMissingSource() = runBlocking {
         val root = Files.createTempDirectory("coach-ocr-resume-")
         try {

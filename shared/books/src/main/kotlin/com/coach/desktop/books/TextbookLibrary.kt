@@ -2284,7 +2284,12 @@ internal class TextbookLibrary(
                 throw IllegalArgumentException("原文件已丢失或损坏，请重新导入《${initial.title}》。", e)
             }
         }
-        return book(initial.id)
+        val recognized = book(initial.id)
+        // The initial PDF plan may have seen blank pages. Publish the rebuilt TOC with the
+        // completed OCR text for both synchronous imports and background imports.
+        return if (recognized.pages.any { it.ocr } && !recognized.hasPendingOcr) {
+            reorganizeSections(bookId)
+        } else recognized
     }
 
     @Synchronized private fun markPageUnreadable(bookId: String, pageNumber: Int) {

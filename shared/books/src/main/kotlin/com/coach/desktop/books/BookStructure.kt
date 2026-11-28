@@ -95,7 +95,9 @@ internal data class BookStructure(
         pages: List<BookPage>,
         precomputedBlocks: List<SourceBlock>? = null,
     ): List<BookLesson> {
-        val blocks = precomputedBlocks ?: StudyCoachCourse.blocks(bookId, pages, snapSentences = true)
+        val blocks = BookTocWaterfall.studyBlocksAtOcrOpenings(
+            pages, tocNodes, precomputedBlocks ?: StudyCoachCourse.blocks(bookId, pages, snapSentences = true),
+        )
         val byId = HashMap<String, SourceBlock>(blocks.size * 2)
         for (block in blocks) byId[block.id] = block
         val firstBodyAnchor = correctedStart?.let { BookPageAnchor(it) } ?: nativeBodyStart

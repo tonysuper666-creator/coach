@@ -987,7 +987,6 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
             }
         }
         if (!finalBook.hasPendingOcr && finalBook.pages.any { it.ocr }) {
-            finalBook = runCatching { library.reorganizeSections(bookId) }.getOrDefault(finalBook)
             ensureUnstructuredBookSectioned(bookId)?.let { finalBook = it }
         }
         val catalog = library.catalog()

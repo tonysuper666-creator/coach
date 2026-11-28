@@ -56,6 +56,16 @@ import java.nio.file.Path
  * be found again on that page (TON-1963). Empty for citations restored from older caches.
  */
 internal data class Citation(val anchor: String, val blockId: String, val page: Int, val quote: String = "")
+/** Resolve against the exact block sent with this turn, including citations restored from disk. */
+internal fun Citation.sourceIn(blocks: List<SourceBlock>): SourceBlock? {
+    val block = blocks.firstOrNull { it.id == blockId && it.page == page } ?: return null
+    if (quote.isEmpty() || block.text == quote) return block
+    val offset = block.text.indexOf(quote)
+    if (offset < 0) return null
+    val start = block.start + offset
+    return block.copy(start = start, end = start + quote.length, text = quote)
+}
+
 internal data class Explanation(
     val text: String,
     val citations: List<Citation>,
@@ -373,7 +383,9 @@ internal object ExplainWire {
             val page = (source["pdfPage"] as? JsonPrimitive)?.intOrNull
             val anchor = (source["anchor"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             if (page != block.page || anchor.isBlank() || block.text.isBlank()) return ExplainResult.Refused("这次回答的出处无法核对。")
-            Citation(anchor, block.id, block.page, block.text)
+            val quote = source["quote"]?.let { (it as? JsonPrimitive)?.takeIf { q -> q.isString }?.content.orEmpty() } ?: block.text
+            if (quote.isBlank() || quote !in block.text) return ExplainResult.Refused("这次回答的出处无法核对。")
+            Citation(anchor, block.id, block.page, quote)
         }
         // A reply without a verified block reference is a refusal, never an explanation.
         // Keep the service's own sentence when it sent one; the fixed line is only the blank fallback.
@@ -876,7 +888,7 @@ internal fun BookExplainPanel(
                                     )
                                 } else {
                                     ExplanationView(book, blocks, exp, state.context) { citation ->
-                                        state.context.firstOrNull { it.id == citation.blockId }?.let {
+                                        citation.sourceIn(state.context)?.let {
                                             if (onOpenOriginal != null) onOpenOriginal(BookPassage.from(book, it))
                                             else opened = citation to it
                                         }
@@ -918,7 +930,7 @@ internal fun ExplanationView(book: Textbook, blocks: List<SourceBlock>, explanat
         Text(shown, style = MaterialTheme.typography.bodyMedium, color = CoachTheme.colors.fgPrimary, modifier = Modifier.testTag("explain-text"))
         Column {
             citations.forEachIndexed { index, c ->
-                val quote = context.firstOrNull { it.id == c.blockId }?.let { " · " + shortQuote(it.text) }.orEmpty()
+                val quote = c.sourceIn(context)?.let { " · " + shortQuote(it.text) }.orEmpty()
                 val readerPage = if (showReaderPage && !book.printsPageNumbers(c.page)) "阅读器第 ${c.page} 页 · " else ""
                 V7TextButton({ onOpen(c) }, modifier = Modifier.testTag("explain-citation")) {
                     Text("出处 ${index + 1} · $readerPage${bookCitationLabel(book, blocks, c)}$quote", style = MaterialTheme.typography.labelLarge, color = v7Pine(),

@@ -244,7 +244,9 @@ internal open class BookExplainer(private val settings: DesktopConnectionSetting
             runCatching {
                 val meta = books.bookSnapshotMeta(bookId, listOf(chosen.page - 1, chosen.page, chosen.page + 1)) ?: return@runCatching null
                 val pages = meta.pages.values.sortedBy { it.number }.map { BookPage(it.number, it.text, it.ocr) }
-                ExplainWire.pageContext(Textbook(bookId, meta.title, meta.format, pages), chosen)
+                val context = ExplainWire.pageContext(Textbook(bookId, meta.title, meta.format, pages), chosen)
+                val chapter = books.chapterTitleAt(bookId, chosen.page, chosen.start)
+                if (context != null && chapter != null) context.copy(location = "${context.location} · $chapter") else context
             }.getOrNull()
         }
     }

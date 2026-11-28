@@ -435,6 +435,38 @@ class BookPageViewTest {
         assertEquals(expected2, state.anchor, "right edge tap must land on page 2 anchor")
     }
 
+    @Test fun farCitationJumpsShowTheHighlightedSentence() = runSkikoComposeUiTest(
+        size = Size(900f, 700f), density = Density(1f),
+    ) {
+        val pages = (1..175).map { n ->
+            BookPage(n, "第${n}章\n\n" + "开头的一段文字。".repeat(45) + "\n\n校验句$n。")
+        }
+        val book = Textbook("c".repeat(64), "分页校验", "epub", pages)
+        val state = BookPagingState(BookPageAnchor(1))
+        var highlights by mutableStateOf(emptyMap<Int, List<IntRange>>())
+        setContent { CoachTheme {
+            BookPageView(book, state, highlights, onTurn = { state.move(it) }, readMode = BookReadMode.Scroll)
+        } }
+        for (number in listOf(93, 172)) {
+            val sentence = "校验句$number。"
+            val text = pages[number - 1].text
+            runOnIdle {
+                state.anchor = BookPageAnchor(number, text.indexOf(sentence))
+                highlights = mapOf(number to listOf(text.indexOf(sentence) until text.length))
+            }
+            waitUntil(timeoutMillis = 30_000) {
+                onAllNodesWithText(sentence, substring = true).fetchSemanticsNodes().any { node ->
+                    val textRuns = node.config.getOrNull(SemanticsProperties.Text).orEmpty()
+                    textRuns.any { run -> run.spanStyles.any { span ->
+                        span.item.background != androidx.compose.ui.graphics.Color.Unspecified &&
+                            sentence in run.text.substring(span.start, span.end)
+                    } } && node.boundsInRoot.height > 0f
+                }
+            }
+            onAllNodesWithText(sentence, substring = true).onFirst().assertIsDisplayed()
+        }
+    }
+
     @Test fun scrollModeReflowKeepsTheReadingLine() = runSkikoComposeUiTest(
         size = Size(900f, 1000f), density = Density(1f),
     ) {

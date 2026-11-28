@@ -710,10 +710,12 @@ internal object CollectionQaRetriever {
         val chosenKeys = LinkedHashSet<Pair<String, Int>>()
         val chosenList = mutableListOf<CollectionQaBlock>()
 
-        fun addBlock(bookId: String, page: Int, text: String) {
+        fun addBlock(bookId: String, page: Int, text: String, startUtf16: Int = 0, chapterExcerpt: Boolean = false) {
             if (chosenList.size >= MAX_BLOCKS) return
             val key = bookId to page
-            if (!chosenKeys.add(key)) return
+            if (!chosenKeys.add(key) && (!chapterExcerpt || chosenList.any {
+                    it.bookId == bookId && it.page == page && it.startUtf16 == startUtf16
+                })) return
             val mat = matByBook[bookId] ?: return
             val blockId = "B${chosenList.size + 1}"
             val ts = if (mat.role == CourseMaterialRole.TRANSCRIPT) {
@@ -728,6 +730,7 @@ internal object CollectionQaRetriever {
                 page = page,
                 timestampLabel = ts,
                 text = text.take(MAX_BLOCK_CHARS),
+                startUtf16 = startUtf16,
             )
         }
 
@@ -758,6 +761,14 @@ internal object CollectionQaRetriever {
         // A later recap can repeat a character or setting more often than the scene itself.
         // Reserve room for the first substantial mentions alongside the strongest lexical matches.
         val focusedBook = materials.singleOrNull()
+        if (focusedBook?.format == "epub" && queryProfile.chineseTerms.isNotEmpty()) {
+            val chapters = library.book(focusedBook.bookId).chapterSpans
+            for (hit in namedChapterExcerpts(chapters, question, queryProfile.chineseTerms) { page ->
+                readPage(focusedBook.bookId, page)
+            }) {
+                addBlock(focusedBook.bookId, hit.page, hit.text, hit.start, chapterExcerpt = true)
+            }
+        }
         val earlyScene = earlyScenePattern.containsMatchIn(question)
         if (focusedBook != null && candidates.isNotEmpty() && (earlyScene || focusedBook.format == "epub")) {
             val bodyStart = focusedBodyStart ?: library.book(focusedBook.bookId).bodyStart.importPage
@@ -897,6 +908,43 @@ internal object CollectionQaRetriever {
             bookStances = bookStancesList,
             missingRecordNotices = missingRecordNotices,
         )
+    }
+
+    internal data class ChapterExcerpt(val page: Int, val start: Int, val text: String)
+
+    internal fun namedChapterExcerpts(
+        chapters: List<BookChapterSpan>, question: String, terms: List<String>, readPage: (Int) -> String?,
+    ): List<ChapterExcerpt> {
+        val foldedQuestion = foldTraditionalChinese(question)
+        val titles = chapters.map { zhSequenceRegex.findAll(foldTraditionalChinese(it.title)).lastOrNull()?.value }
+        val named = titles.filterNotNull().filter { it in foldedQuestion }.toSet()
+        val topic = terms.map(::foldTraditionalChinese).distinct().filterNot { term -> named.any { term in it } }
+        return chapters.mapIndexedNotNull { index, chapter ->
+            if (titles[index] !in named) return@mapIndexedNotNull null
+            val next = chapters.getOrNull(index + 1)
+            var best: ChapterExcerpt? = null
+            var bestScore = -1
+            for (page in chapter.firstPage..chapter.lastPage) {
+                val raw = readPage(page) ?: continue
+                val first = if (page == chapter.firstPage) chapter.firstOffset.coerceIn(0, raw.length) else 0
+                val end = if (page == next?.firstPage) next.firstOffset.coerceIn(first, raw.length) else raw.length
+                // Overlap windows so a scene at the old 4,200-character cutoff stays intact.
+                var start = first
+                while (start < end) {
+                    val stop = minOf(end, start + MAX_BLOCK_CHARS)
+                    val excerpt = raw.substring(start, stop)
+                    val folded = foldTraditionalChinese(excerpt)
+                    val score = topic.sumOf { term -> term.length * countSubstringOccurrences(folded, term).coerceAtMost(3) }
+                    if (score > bestScore) {
+                        best = ChapterExcerpt(page, start, excerpt)
+                        bestScore = score
+                    }
+                    if (stop == end) break
+                    start += MAX_BLOCK_CHARS / 2
+                }
+            }
+            best
+        }
     }
 
     private val earlyScenePattern = Regex(
@@ -1938,6 +1986,7 @@ internal object CollectionQaRetriever {
         '復' to '复', '無' to '无', '為' to '为', '與' to '与', '經' to '经', '書' to '书',
         '義' to '义', '體' to '体', '實' to '实', '問' to '问', '對' to '对', '應' to '应',
         '關' to '关', '點' to '点', '這' to '这', '個' to '个', '從' to '从', '進' to '进',
+        '張' to '张', '項' to '项', '紀' to '纪', '鴻' to '鸿', '嚴' to '严', '澤' to '泽',
         '論' to '论', '語' to '语', '道' to '道', '德' to '德', '註' to '注', '釋' to '释',
         '傳' to '传', '記' to '记', '禮' to '礼', '詩' to '诗', '莊' to '庄', '陰' to '阴',
         '陽' to '阳', '圖' to '图', '術' to '术', '占' to '占', '數' to '数', '國' to '国',

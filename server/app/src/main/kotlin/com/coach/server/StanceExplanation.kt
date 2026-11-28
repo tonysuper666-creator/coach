@@ -1331,6 +1331,12 @@ internal fun checkedStancePayload(
                             }
                             if (quoteFailed) break
                         } else {
+                            // A long block alone cannot locate the sentence supporting a paraphrase.
+                            if (block.text.length > 400) {
+                                quoteFailed = true
+                                failedAnchor = block.anchor
+                                break
+                            }
                             val trimmed = block.text.trim()
                             val relStart = block.text.indexOf(trimmed).coerceAtLeast(0)
                             val relEnd = relStart + trimmed.length

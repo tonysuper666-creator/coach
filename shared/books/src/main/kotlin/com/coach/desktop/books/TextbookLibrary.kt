@@ -2795,6 +2795,24 @@ internal class TextbookLibrary(
         MasteryStore.lookupLastBookQuestion(db, bookId)
     }
 
+    /** Look up the chapter at this selection without materializing the other pages of a long book. */
+    @Synchronized fun chapterTitleAt(bookId: String, page: Int, offset: Int): String? = database().use { db ->
+        db.prepareStatement("""
+            SELECT CASE WHEN n.kind='CHAPTER' THEN n.title END FROM book_toc_nodes n
+            LEFT JOIN book_structures s ON s.book=n.book
+            LEFT JOIN json_each(s.payload, '$.tocOffsets') o ON o.key=n.id
+            WHERE n.book=? AND n.kind IN ('CHAPTER','PART','APPENDIX','BACK_MATTER')
+              AND (n.start_page < ? OR (n.start_page = ? AND COALESCE(o.value, 0) <= ?))
+            ORDER BY n.start_page DESC, COALESCE(o.value, 0) DESC, n.ordinal DESC LIMIT 1
+        """.trimIndent()).use { sql ->
+            sql.setString(1, bookId)
+            sql.setInt(2, page)
+            sql.setInt(3, page)
+            sql.setInt(4, offset)
+            sql.executeQuery().use { row -> if (row.next()) row.getString(1) else null }
+        }
+    }
+
     internal data class SnapshotPageMeta(val number: Int, val text: String, val ocr: Boolean)
     internal data class BookSnapshotMeta(val format: String, val title: String, val pages: Map<Int, SnapshotPageMeta>)
 

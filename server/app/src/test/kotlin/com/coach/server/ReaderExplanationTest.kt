@@ -59,6 +59,16 @@ class ReaderExplanationTest {
         }
     }
 
+    @Test fun longSelectionCitationsKeepDistinctVerifiedSentencesInOneBlock() {
+        val raw = "Unrelated. ".repeat(220) + "A lantern glows. A bell rings."
+        val pack = SourcePack(listOf(SourcePage("book:p25:0", 25, raw)))
+        val payload = """{"paragraphs":[{"text":"灯亮了。","anchors":["S1"],"quotes":{"S1":"lantern glows"}},{"text":"钟响了。","anchors":["S1"],"quotes":{"S1":"bell rings"}}]}"""
+        val (answer, cites) = assertNotNull(checkedReaderPayload(payload, pack, sentenceSources = true))
+        assertTrue("【S2】" in answer)
+        assertEquals(listOf("A lantern glows.", "A bell rings."), cites.map { it.jsonObject.str("quote") })
+        assertNull(checkedReaderPayload(payload.replace("bell rings", "missing"), pack, sentenceSources = true))
+    }
+
     @Test fun checkedReaderPayloadHonorsMaxParagraphsLimit() {
         fun multi(count: Int) = json("paragraphs" to JsonArray((1..count).map {
             json("text" to "第 $it 段有依据。", "anchors" to JsonArray(listOf(JsonPrimitive("S1"))))

@@ -254,7 +254,7 @@ internal object SentenceCitationGate {
             return AnchorResult(
                 rawExactMatch = true,
                 verified = true,
-                canonicalAnchor = trimmed,
+                canonicalAnchor = rawPageText.substring(rawStart, rawEnd),
                 startUtf16 = rawStart,
                 endUtf16 = rawEnd,
             )
@@ -303,7 +303,7 @@ internal object SentenceCitationGate {
                 return AnchorResult(
                     rawExactMatch = false,
                     verified = true,
-                    canonicalAnchor = trimmed,
+                    canonicalAnchor = rawPageText.substring(rawStart, rawEnd),
                     startUtf16 = rawStart,
                     endUtf16 = rawEnd,
                 )
@@ -346,7 +346,7 @@ internal object SentenceCitationGate {
             return AnchorResult(
                 rawExactMatch = false,
                 verified = true,
-                canonicalAnchor = trimmed,
+                canonicalAnchor = rawPageText.substring(rawStart, rawEnd),
                 startUtf16 = rawStart,
                 endUtf16 = rawEnd,
             )
@@ -434,7 +434,13 @@ internal object SentenceCitationGate {
                 dropped++
                 continue
             }
-            val gate = verifyOrSnapAnchor(quote, rawPageText)
+            // Prefer the retrieved excerpt when the same line occurs twice on a page.
+            val excerpt = block?.takeIf { it.bookId == bookId && it.page == page && it.startUtf16 >= 0 &&
+                rawPageText.startsWith(it.text, it.startUtf16) }
+            val gate = if (excerpt == null) verifyOrSnapAnchor(quote, rawPageText) else {
+                val hit = verifyOrSnapAnchor(quote, excerpt.text)
+                hit.copy(startUtf16 = excerpt.startUtf16 + hit.startUtf16, endUtf16 = excerpt.startUtf16 + hit.endUtf16)
+            }
             if (!gate.verified) {
                 dropped++
                 continue

@@ -322,6 +322,9 @@ internal object CollectionQaStanceEngine {
                 page = page,
                 timestampLabel = tsLabel,
                 text = text,
+                startUtf16 = ((obj["startUtf16"] as? JsonPrimitive)?.intOrNull ?: 0).also {
+                    require(it in 0..Int.MAX_VALUE - text.length)
+                },
             )
         }
 
@@ -550,11 +553,11 @@ internal object CollectionQaStanceEngine {
                         seq++
                         out += CollectionStanceBlock(
                             anchor = "S$seq",
-                            docId = "${blk.bookId}:p${blk.page}:${sub.startDeltaUtf16}",
+                            docId = "${blk.bookId}:p${blk.page}:${blk.startUtf16 + sub.startDeltaUtf16}",
                             bookId = blk.bookId,
                             bookTitle = bookTitle,
                             pdfPage = blk.page,
-                            blockStartUtf16 = sub.startDeltaUtf16,
+                            blockStartUtf16 = blk.startUtf16 + sub.startDeltaUtf16,
                             text = sub.text,
                             effectiveStance = effStance,
                             guards = guards,
@@ -569,11 +572,11 @@ internal object CollectionQaStanceEngine {
             seq++
             out += CollectionStanceBlock(
                 anchor = "S$seq",
-                docId = "${blk.bookId}:p${blk.page}:0",
+                docId = "${blk.bookId}:p${blk.page}:${blk.startUtf16}",
                 bookId = blk.bookId,
                 bookTitle = bookTitle,
                 pdfPage = blk.page,
-                blockStartUtf16 = 0,
+                blockStartUtf16 = blk.startUtf16,
                 text = blk.text,
                 effectiveStance = effStance,
                 guards = guards,
@@ -955,6 +958,10 @@ internal object CollectionQaStanceEngine {
                                     quote = slice,
                                 )
                             } else {
+                                if (blk.text.length > 400) {
+                                    quoteFailed = true
+                                    break
+                                }
                                 val trimmed = blk.text.trim()
                                 val relStart = blk.text.indexOf(trimmed).coerceAtLeast(0)
                                 val relEnd = relStart + trimmed.length

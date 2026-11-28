@@ -46,6 +46,7 @@ internal data class CollectionQaBlock(
     val page: Int,
     val timestampLabel: String? = null,
     val text: String,
+    val startUtf16: Int = 0,
 )
 
 internal data class CollectionQaCitation(
@@ -171,6 +172,7 @@ internal object CollectionQaJson {
                     put("authorityRank", b.authorityRank)
                     put("page", b.page)
                     b.timestampLabel?.let { put("timestampLabel", it) }
+                    if (b.startUtf16 != 0) put("startUtf16", b.startUtf16)
                     put("text", b.text)
                 })
             }

@@ -38,7 +38,7 @@ function Open-Step2ImportMenu($lines,$attempt) {
 }
 function Choose-File($title, $book) {
     if ($script:view -ne 'picker' -or $title -ne $dialogTitle) { return $false }
-    $script:view = if ($route -eq '1.1.1') { 'added' } elseif ($fault -in @('stripConsent', 'stripEmpty', 'syncFirstStrip')) { 'stripReader' } elseif ($fault -eq 'bannerBack') { 'readerWithBanner' } elseif ($route -ne 'first' -and $fault -ne 'syncFirstTaste') { 'reader' } else {
+    $script:view = if ($route -eq '1.1.1') { 'added' } elseif ($fault -in @('stripConsent', 'stripEmpty', 'syncFirstStrip', 'stripOcrCircle')) { 'stripReader' } elseif ($fault -eq 'bannerBack') { 'readerWithBanner' } elseif ($route -ne 'first' -and $fault -ne 'syncFirstTaste') { 'reader' } else {
         switch ($fault) {
             'unavailable' { 'hold' }
             'retryImport' { 'importFailed' }
@@ -55,8 +55,9 @@ function Scroll-At($x,$y,[int]$n) {
     if ($null -ne $script:scrolls) { [void]$script:scrolls.Add("$x,$y,$n") }
     if ($script:view -eq 'question' -and $n -lt 0) { $script:view = 'options' }
     if ($script:view -eq 'explanation' -and $n -lt 0) { $script:view = 'next' }
-    if ($script:view -eq 'compactQuestion' -and $n -lt 0 -and $x -ge 312) { $script:view = 'compactOptions' }
-    if ($script:view -eq 'compactExplanation' -and $n -lt 0 -and $x -ge 312) { $script:view = 'compactNext' }
+    if ($script:view -eq 'compactQuestion' -and $n -lt 0 -and $x -ge 170 -and $x -le 630) { $script:view = 'compactOptions' }
+    if ($script:view -eq 'compactOcrSelectedNoSubmit' -and $n -lt 0 -and $x -ge 170 -and $x -le 630) { $script:view = 'compactSelected' }
+    if ($script:view -eq 'compactExplanation' -and $n -lt 0 -and $x -ge 170 -and $x -le 630) { $script:view = 'compactNext' }
 }
 function Click-At($x,$y,[scriptblock]$BeforePress) {
     if ($BeforePress -and -not (& $BeforePress)) { return $false }
@@ -67,11 +68,12 @@ function Click-At($x,$y,[scriptblock]$BeforePress) {
         'selected@300' { $script:view = if ($fault -eq 'empty') { 'empty' } else { 'explanation' } }
         'next@300' { $script:view = if ($fault -eq 'noReader') { 'shelf' } else { 'reader' } }
         'reader@70' { $script:view = 'shelf' }
-        'stripReader@500' { $script:view = 'compactConsent' }
-        'compactConsent@340' { $script:view = 'compactQuestion' }
-        'compactOptions@350' { $script:view = 'compactSelected' }
-        'compactSelected@410' { $script:view = if ($fault -eq 'stripEmpty') { 'compactEmpty' } else { 'compactExplanation' } }
-        'compactNext@410' { $script:view = 'reader' }
+        'stripReader@565' { $script:view = 'compactConsent' }
+        'compactConsent@420' { $script:view = if ($fault -eq 'stripOcrCircle') { 'compactOcrQuestion' } else { 'compactQuestion' } }
+        'compactOcrQuestion@460' { $script:view = 'compactOcrSelectedNoSubmit' }
+        'compactOptions@460' { $script:view = 'compactSelected' }
+        'compactSelected@540' { $script:view = if ($fault -eq 'stripEmpty') { 'compactEmpty' } else { 'compactExplanation' } }
+        'compactNext@540' { $script:view = 'reader' }
         'readerWithBanner@185' { $script:view = 'shelf' }
         default { throw "Unexpected click at $script:view@$y" }
     }
@@ -102,47 +104,65 @@ function Shot($step,$tag) {
         next { Row '开始读这本书' 290 }
         empty { Row '对了。' 80; Row '开始读这本书' 290; Row '设置' 350 }
         stripReader {
-            Row '底层正文第一行：本段讨论均衡价格。' 200 40
-            Row '底层正文第二行：不要把这行当讲解。' 280 40
-            Row '想先试一道开胃题吗？' 490 340
-            Row '来一道' 490 500
-            Row '不再提示' 490 630
+            Row '底层正文第一行：本段讨论均衡价格。' 200 20
+            Row '底层正文第二行：不要把这行当讲解。' 280 20
+            Row '想先试一道开胃题吗？' 555 32
+            Row '来一道' 555 540
+            Row '不再提示' 555 660
         }
         compactConsent {
-            Row '底层正文：不要误点左边正文。' 280 40
-            Row '这本书还没开启讲解许可。允许后只发送开头几小节用来出题。' 260 360
-            Row '允许这本书讲解' 330 460
-            Row '先翻开这本书' 390 460
+            Row '底层正文：不要误点左边正文。' 360 20
+            Row '上方阅读器正文：不要误点。' 180 340
+            Row '测试教材' 270 190
+            Row '×' 270 500
+            Row '这本书还没开启讲解许可。允许后只发送开头几小节用来出题。' 330 340
+            Row '允许这本书讲解' 410 340
+            Row '先翻开这本书' 480 340
         }
         compactQuestion {
-            Row '底层正文选项干扰行' 340 40
-            Row '选一个答案。做完就能看到讲解。' 160 440
-            Row '题干' 220 440
+            Row '底层正文选项干扰行' 400 20
+            Row '测试教材' 260 190
+            Row '选一个答案。做完就能看到讲解。' 320 340
+            Row '题干' 390 210
+        }
+        compactOcrQuestion {
+            Row '底层正文选项干扰行' 420 20
+            Row '测试教材' 260 190
+            Row '选一个答案。做完就能看到讲解。' 320 340
+            Row '题干陈述句。' 380 210
+            Row '。选项甲' 450 210
+        }
+        compactOcrSelectedNoSubmit {
+            Row '底层正文不是选项' 420 20
+            Row '选一个答案。做完就能看到讲解。' 320 340
+            Row '·选项甲' 450 210
         }
         compactOptions {
-            Row '底层正文不是选项' 370 40
-            Row '选项甲' 280 440
-            Row '选项乙' 340 440
-            Row '看讲解' 400 440
+            Row '底层正文不是选项' 420 20
+            Row '选项甲' 380 210
+            Row '选项乙' 450 210
+            Row '看讲解' 530 340
         }
         compactSelected {
-            Row '底层正文不是选项' 370 40
-            Row '● 选项乙' 340 440
-            Row '看讲解' 400 440
+            Row '底层正文不是选项' 420 20
+            Row '● 选项乙' 450 210
+            Row '看讲解' 530 340
         }
         compactExplanation {
-            Row '底层正文不是讲解' 240 40
-            Row '对了。' 180 440
-            Row '水冷却到冰点会凝固。' 240 440
+            Row '底层正文不是讲解' 420 20
+            Row '测试教材' 270 190
+            Row '对了。' 340 340
+            Row '水冷却到冰点会凝固。' 410 210
         }
         compactNext {
-            Row '底层正文不是讲解' 240 40
-            Row '开始读这本书' 400 440
+            Row '底层正文不是讲解' 420 20
+            Row '开始读这本书' 530 340
         }
         compactEmpty {
-            Row '底层正文不应被当成讲解' 280 40
-            Row '对了。' 180 440
-            Row '开始读这本书' 400 440
+            Row '底层正文不应被当成讲解' 420 20
+            Row '上方正文不应被当成讲解' 180 340
+            Row '对了。' 340 340
+            Row '开始读这本书' 530 340
         }
         hold { Row '再 试 一 次' 120 }
         importFailed { Row '再放一次' 200 }
@@ -179,8 +199,9 @@ function Replay($route, $fault, $expectedFailure, [switch]$Installed) {
         if ($failure -notlike "*$expectedFailure*" -or ($script:passes -join ',') -ne '1') { throw "$route/$fault : $failure (view=$script:view clicks=$script:clicks)" }
     } else {
         if ($failure -or ($script:passes -join ',') -ne '1,2') { throw "$route/$fault : $failure (view=$script:view clicks=$script:clicks)" }
-        $expected = if ($fault -eq 'stripConsent') { 'home@210,stripReader@500,compactConsent@340,compactOptions@350,compactSelected@410,compactNext@410,reader@70' }
-            elseif ($fault -eq 'syncFirstStrip') { 'menu,stripReader@500,compactConsent@340,compactOptions@350,compactSelected@410,compactNext@410,reader@70' }
+        $expected = if ($fault -eq 'stripConsent') { 'home@210,stripReader@565,compactConsent@420,compactOptions@460,compactSelected@540,compactNext@540,reader@70' }
+            elseif ($fault -eq 'stripOcrCircle') { 'home@210,stripReader@565,compactConsent@420,compactOcrQuestion@460,compactSelected@540,compactNext@540,reader@70' }
+            elseif ($fault -eq 'syncFirstStrip') { 'menu,stripReader@565,compactConsent@420,compactOptions@460,compactSelected@540,compactNext@540,reader@70' }
             elseif ($fault -eq 'bannerBack') { 'home@210,readerWithBanner@185' }
             elseif ($fault -eq 'syncFirstTaste') { 'menu,options@250,selected@300,next@300,reader@70' }
             elseif ($route -eq 'first') { 'home@210,options@250,selected@300,next@300,reader@70' }
@@ -188,11 +209,11 @@ function Replay($route, $fault, $expectedFailure, [switch]$Installed) {
             elseif ($route -in @('installedShelf', 'syncShelf')) { 'menu,reader@70' }
             else { 'home@210,reader@70' }
         if (($script:clicks -join ',') -ne $expected) { throw "$route wrong clicks: $script:clicks" }
-        if ($fault -in @('stripConsent', 'syncFirstStrip')) {
+        if ($fault -in @('stripConsent', 'stripOcrCircle', 'syncFirstStrip')) {
             if ($script:scrolls.Count -lt 2) { throw "$route/$fault expected compact scrolls, got $($script:scrolls.Count)" }
             foreach ($sc in $script:scrolls) {
                 $sx = [int](($sc -split ',')[0])
-                if ($sx -lt 312) { throw "$route/$fault scroll outside compact card: $sc" }
+                if ($sx -lt 170 -or $sx -gt 630) { throw "$route/$fault scroll outside centered compact card: $sc" }
             }
         }
     }
@@ -217,51 +238,44 @@ Replay first readOnly '出现「先翻开这本书」按钮'
 Replay first empty '未同时验证'
 Replay first noReader '未确认阅读器'
 Replay first stripConsent ''
+Replay first stripOcrCircle ''
 Replay syncShelf syncFirstStrip '' -Installed
 Replay first stripEmpty '未同时验证'
 Replay existing bannerBack ''
 if (Get-HomeImportLabel @((Row '放进一本书，马上做第一道题。' 60))) { throw 'Heading matched the button' }
 if (Get-HomeImportLabel @((Row '登录 LearningCoach' 60))) { throw 'Login matched the home screen' }
 if ((Find-TasteOption @((Row '选一个答案' 60), (Row '○ 最先显示的选项' 240)) $null).Y -ne 250) { throw 'Missing marked option' }
+if ((Find-TasteOption @((Row '选一个答案。做完就能看到讲解。' 60), (Row '题干句尾带句号。' 140), (Row '。OCR空心圆无空格' 240)) $null).Y -ne 250) { throw 'Missing OCR period-circle option without submit' }
+if ((Find-TasteOption @((Row '选一个答案' 60), (Row '。 OCR空心圆带空格' 260)) $null).Y -ne 270) { throw 'Missing spaced OCR period-circle option' }
+if ($null -ne (Find-TasteOption @((Row '选一个答案。做完就能看到讲解。' 60), (Row '题干陈述句。' 140)) $null)) { throw 'Trailing period in stem falsely matched option' }
 
-# Compact card bounds & scroll/OCR isolation on a 1600x1000 window
+# Compact card bounds & scroll/OCR isolation on wide windows (post-#798 bottom-center docked layout)
 $origGetRect = ${function:Get-Rect}
 $origGetScale = ${function:Get-WindowDpiScale}
 try {
     function Get-Rect { @{ L = 0; T = 0; R = 1600; B = 1000 } }
-    $wideCard = Get-TasteCardBox @((Row '来一道' 900 1300)) $true
-    if (-not $wideCard -or $wideCard.X1 -lt 1100 -or $wideCard.X2 -gt 1600 -or $wideCard.Y1 -lt 460 -or $wideCard.Y2 -ne 1000) {
-        throw "Unexpected compact card bounds: $($wideCard | ConvertTo-Json -Compress)"
+    # Full-width bottom strip spans window width at bottom edge
+    $stripBox = Get-TasteCardBox @((Row '想先试一道开胃题吗？' 955 36), (Row '来一道' 955 1380)) $false
+    if (-not $stripBox -or $stripBox.X1 -ne 0 -or $stripBox.X2 -ne 1600 -or $stripBox.Y1 -lt 880 -or $stripBox.Y2 -ne 1000) {
+        throw "Unexpected bottom strip bounds: $($stripBox | ConvertTo-Json -Compress)"
     }
-    $scrollPt = Get-TasteCardScrollPoint @((Row '选一个答案' 540 1200), (Row '看讲解' 880 1200)) $wideCard
-    if ($scrollPt[0] -lt $wideCard.X1 -or $scrollPt[0] -gt $wideCard.X2 -or $scrollPt[1] -lt $wideCard.Y1 -or $scrollPt[1] -gt $wideCard.Y2) {
-        throw "Compact scroll point escaped card: $($scrollPt -join ',')"
+    # Legacy right-corner anchor is no longer accepted as a compact card
+    if ($null -ne (Get-TasteCardBox @((Row '选一个答案' 720 1320)) $false)) {
+        throw 'Legacy right-corner anchor falsely accepted after #798'
     }
-    $hintW = Get-LineBox (Row '选一个答案' 540 1200)
-    $submitW = Get-LineBox (Row '看讲解' 840 1200)
-    $readerNoiseOpt = @((Row '选一个答案' 540 1200), (Row '底层正文行' 700 80), (Row '看讲解' 840 1200))
-    if ($null -ne (Find-TasteOption $readerNoiseOpt $submitW $wideCard)) { throw 'Reader prose outside compact card matched option' }
-    $cardOpt = @((Row '选一个答案' 540 1200), (Row '底层正文行' 780 80), (Row '卡片选项' 700 1200), (Row '看讲解' 840 1200))
-    $pickedOpt = Find-TasteOption $cardOpt $submitW $wideCard
-    if (-not $pickedOpt -or $pickedOpt.X1 -lt $wideCard.X1) { throw 'Compact card option missed' }
-
-    $verdictW = Get-LineBox (Row '对了。' 560 1200)
-    $btnW = Get-LineBox (Row '开始读这本书' 840 1200)
-    $readerNoiseExpl = @((Row '对了。' 560 1200), (Row '底层正文不应被当成讲解' 700 80), (Row '开始读这本书' 840 1200))
-    if (Test-TasteExplanation $readerNoiseExpl $verdictW $btnW $wideCard) { throw 'Reader prose outside compact card matched explanation' }
-    $validExpl = @((Row '对了。' 560 1200), (Row '底层正文' 700 80), (Row '卡片内的真实讲解。' 700 1200), (Row '开始读这本书' 840 1200))
-    if (-not (Test-TasteExplanation $validExpl $verdictW $btnW $wideCard)) { throw 'Valid compact card explanation rejected' }
 
     # Docked bottom-center compact card at 100% DPI (buttons near bottom edge y=965..985)
     $dockedAskLines = @(
         (Row '阅读器上方正文：对了。不要被这行干扰。' 540 740),
         (Row '阅读器上方正文选项干扰行' 610 740),
+        (Row '测试教材' 645 590),
+        (Row '×' 645 890),
         (Row '选一个答案。做完就能看到讲解。' 690 740),
         (Row '卡片选项甲' 770 620),
         (Row '看讲解' 965 740)
     )
     $dockedCard = Get-TasteCardBox $dockedAskLines $false
-    if (-not $dockedCard -or $dockedCard.X1 -lt 540 -or $dockedCard.X2 -gt 1060 -or $dockedCard.Y1 -le 630 -or $dockedCard.Y2 -ne 1000) {
+    if (-not $dockedCard -or $dockedCard.X1 -lt 540 -or $dockedCard.X2 -gt 1060 -or $dockedCard.Y1 -le 620 -or $dockedCard.Y2 -ne 1000) {
         throw "Unexpected docked center card bounds: $($dockedCard | ConvertTo-Json -Compress)"
     }
     $dockedSelected = Select-TasteCardLines $dockedAskLines $dockedCard
@@ -276,8 +290,40 @@ try {
     if ($dockedScroll[0] -lt $dockedCard.X1 -or $dockedScroll[0] -gt $dockedCard.X2 -or $dockedScroll[1] -lt $dockedCard.Y1 -or $dockedScroll[1] -gt $dockedCard.Y2) {
         throw "Docked center scroll point escaped card: $($dockedScroll -join ',')"
     }
+    $readerNoiseOpt = @((Row '选一个答案' 690 740), (Row '底层侧边正文行' 770 80), (Row '看讲解' 965 740))
+    if ($null -ne (Find-TasteOption $readerNoiseOpt $dockedSubmit $dockedCard)) { throw 'Reader prose outside compact card matched option' }
+
+    # Real TON-1990 1360x840 150%-DPI geometry: card x≈335..1025, wide reader prose (74..959) above, '。' options before submit scrolls in
+    function Get-Rect { @{ L = 0; T = 0; R = 1360; B = 840 } }
+    function Get-WindowDpiScale { 1.5 }
+    function SpanRow([string]$text, [int]$x1, [int]$y1, [int]$x2, [int]$y2) {
+        $word = [pscustomobject]@{ Text = $text; BoundingRect = @{ X = $x1; Y = $y1; Width = ($x2 - $x1); Height = ($y2 - $y1) } }
+        [pscustomobject]@{ Text = $text; Words = @($word) }
+    }
+    $ton1990Lines = @(
+        (SpanRow '阅读器宽行正文横跨左半屏与中心不应混入卡片' 74 354 959 380),
+        (SpanRow '测试教材' 361 329 469 353),
+        (SpanRow '选一个答案。做完就能看到讲解。' 496 401 850 424),
+        (SpanRow '题干正文' 384 481 933 509),
+        (SpanRow '。第一项可点选项' 385 545 690 567),
+        (SpanRow '。第二项可点选项' 385 608 762 631)
+    )
+    $BookTitle = '测试教材'
+    $ton1990Box = Get-TasteCardBox $ton1990Lines $false
+    if (-not $ton1990Box -or $ton1990Box.X1 -gt 340 -or $ton1990Box.X2 -lt 1020 -or $ton1990Box.Y2 -ne 840) {
+        throw "Unexpected TON-1990 1360x840 card box: $($ton1990Box | ConvertTo-Json -Compress)"
+    }
+    $ton1990Scoped = Select-TasteCardLines $ton1990Lines $ton1990Box
+    if ((($ton1990Scoped | ForEach-Object Text) -join '|') -match '阅读器宽行正文') {
+        throw 'Wide reader line overlapping card center X leaked into Select-TasteCardLines'
+    }
+    $ton1990Opt = Find-TasteOption $ton1990Scoped $null $ton1990Box
+    if (-not $ton1990Opt -or $ton1990Opt.Y1 -ne 545) {
+        throw "TON-1990 1360x840 '。' option missed: $($ton1990Opt | ConvertTo-Json -Compress)"
+    }
 
     # Docked bottom-center compact card at 150% DPI on 1600x1000 wide window
+    function Get-Rect { @{ L = 0; T = 0; R = 1600; B = 1000 } }
     function Get-WindowDpiScale { 1.5 }
     $hidpiConsentLines = @(
         (Row '阅读器上方正文：不要点进正文' 620 740),

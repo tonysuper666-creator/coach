@@ -153,19 +153,54 @@ function Get-WindowDpiScale {
     return $scale
 }
 
-function Find-TasteCardAnchor($lines, [int]$minY = 0) {
+function Find-TasteCardAnchor($lines, [int]$minY = 0, [int]$x1 = 0, [int]$x2 = [int]::MaxValue, [int]$stripMinY = 0) {
     $lineList = @($lines)
+    $titleBox = $null
+    $closeBox = $null
+    $titleKey = if ($BookTitle -and (Get-Command Normalize-Step2Title -ErrorAction SilentlyContinue)) { Normalize-Step2Title $BookTitle } else { '' }
+    $midX = ($x1 + $x2) / 2.0
+    foreach ($l in $lineList) {
+        $b = Get-LineBox $l
+        if ($b.X2 -lt $b.X1 -or $b.X1 -lt $x1 -or $b.X2 -gt $x2 -or $b.Y -lt $minY) { continue }
+        $raw = ($l.Text -replace '\s', '')
+        if (-not $closeBox -and ($raw -eq '×' -or $raw -eq '✕') -and $b.X1 -ge $midX) {
+            $closeBox = $b
+        } elseif (-not $closeBox -and $raw.Length -ge 2 -and ($raw.EndsWith('×') -or $raw.EndsWith('✕')) -and $b.X2 -ge $midX) {
+            $closeBox = $b
+        }
+        if (-not $titleBox -and $titleKey) {
+            $lk = Normalize-Step2Title ($l.Text -replace '[×✕]\s*$', '')
+            if ($lk -and ($lk -eq $titleKey -or ($lk.Length -ge 6 -and $titleKey.StartsWith($lk)))) {
+                $titleBox = $b
+            }
+        }
+    }
+    $header = $null
+    if ($titleBox -and $closeBox -and [Math]::Abs($titleBox.Y - $closeBox.Y) -le 24) {
+        $hx1 = [Math]::Min($titleBox.X1, $closeBox.X1); $hx2 = [Math]::Max($titleBox.X2, $closeBox.X2)
+        $hy1 = [Math]::Min($titleBox.Y1, $closeBox.Y1); $hy2 = [Math]::Max($titleBox.Y2, $closeBox.Y2)
+        $header = [pscustomobject]@{ X = [int](($hx1 + $hx2) / 2); Y = [int](($hy1 + $hy2) / 2); X1 = $hx1; X2 = $hx2; Y1 = $hy1; Y2 = $hy2; HasClose = $true }
+    } elseif ($closeBox) {
+        $header = [pscustomobject]@{ X = [int](($closeBox.X1 + $closeBox.X2) / 2); Y = $closeBox.Y; X1 = $closeBox.X1; X2 = $closeBox.X2; Y1 = $closeBox.Y1; Y2 = $closeBox.Y2; HasClose = $true }
+    } elseif ($titleBox) {
+        $header = [pscustomobject]@{ X = [int](($titleBox.X1 + $titleBox.X2) / 2); Y = $titleBox.Y; X1 = $titleBox.X1; X2 = $titleBox.X2; Y1 = $titleBox.Y1; Y2 = $titleBox.Y2; HasClose = $false }
+    }
+
+    $cardLines = @($lineList | Where-Object {
+        $b = Get-LineBox $_
+        $b.X2 -ge $b.X1 -and $b.X1 -ge $x1 -and $b.X2 -le $x2 -and $b.Y -ge $minY
+    })
     $topAnchor = $null
-    foreach ($needle in @('选一个答案', '还没开启讲解许可')) {
-        foreach ($l in $lineList) {
+    foreach ($needle in @('选一个答案', '做完就能看到讲解', '还没开启讲解许可', '开启讲解许可', '正在用开头几章')) {
+        foreach ($l in $cardLines) {
             $m = Find-Text @($l) $needle
             if ($m -and $m.Y -ge $minY) { $topAnchor = $m; break }
         }
         if ($topAnchor) { break }
     }
     if (-not $topAnchor) {
-        for ($i = $lineList.Count - 1; $i -ge 0; $i--) {
-            $l = $lineList[$i]
+        for ($i = $cardLines.Count - 1; $i -ge 0; $i--) {
+            $l = $cardLines[$i]
             if (($l.Text -replace '\s', '') -match '^(对了|这题选的是另一项)[。.!！]?$') {
                 $b = Get-LineBox $l
                 if ($b.Y -ge $minY) {
@@ -178,40 +213,46 @@ function Find-TasteCardAnchor($lines, [int]$minY = 0) {
             }
         }
     }
+    if (-not $topAnchor) {
+        foreach ($needle in @('开头这几章还没出成题', '这次没出成题', '服务这会儿正忙', '连上以后再出第一道题')) {
+            foreach ($l in $cardLines) {
+                $m = Find-Text @($l) $needle
+                if ($m -and $m.Y -ge $minY) { $topAnchor = $m; break }
+            }
+            if ($topAnchor) { break }
+        }
+    }
+
     $anchor = $topAnchor
     $isStrip = $false
     if (-not $anchor) {
-        foreach ($needle in @('允许这本书讲解', '看讲解', '开始读这本书')) {
-            foreach ($l in $lineList) {
+        foreach ($needle in @('允许这本书讲解', '看讲解', '开始读这本书', '再试一次', '再放一次', '先翻开这本书')) {
+            foreach ($l in $cardLines) {
                 $m = Find-Exact @($l) $needle
-                if (-not $m -and $needle -ne '看讲解') { $m = Find-Text @($l) $needle }
+                if (-not $m -and $needle -eq '允许这本书讲解') { $m = Find-Text @($l) $needle }
                 if ($m -and $m.Y -ge $minY) { $anchor = $m; break }
             }
             if ($anchor) { break }
         }
     }
+    if (-not $anchor -and $header -and $header.HasClose -and $titleBox) {
+        $anchor = $header
+    }
     if (-not $anchor) {
-        foreach ($needle in @('来一道', '不再提示')) {
-            foreach ($l in $lineList) {
-                $m = Find-Exact @($l) $needle
-                if ($m -and $m.Y -ge $minY) { $anchor = $m; $isStrip = $true; break }
-            }
-            if ($anchor) { break }
-        }
-        if (-not $anchor) {
-            foreach ($l in $lineList) {
+        $effStripMinY = if ($stripMinY -gt 0) { $stripMinY } else { $minY }
+        $stripLines = @($lineList | Where-Object { (Get-LineBox $_).Y -ge $effStripMinY })
+        $stripTry = Find-FirstTasteTry $stripLines
+        if ($stripTry) {
+            $anchor = $stripTry; $isStrip = $true
+        } else {
+            foreach ($l in $stripLines) {
                 $m = Find-Text @($l) '想先试一道开胃题吗'
-                if ($m -and $m.Y -ge $minY) { $anchor = $m; $isStrip = $true; break }
+                if (-not $m) { $m = Find-Exact @($l) '不再提示' }
+                if ($m -and $m.Y -ge $effStripMinY) { $anchor = $m; $isStrip = $true; break }
             }
         }
     }
-    if (-not $anchor) {
-        foreach ($l in $lineList) {
-            $m = Find-Text @($l) '正在用开头几章'
-            if ($m -and $m.Y -ge $minY) { $anchor = $m; break }
-        }
-    }
-    [pscustomobject]@{ Anchor = $anchor; TopAnchor = $topAnchor; IsStrip = $isStrip }
+    [pscustomobject]@{ Anchor = $anchor; TopAnchor = $topAnchor; Header = $header; IsStrip = $isStrip }
 }
 
 function Get-TasteCardBox($lines, [bool]$isCompact = $false) {
@@ -219,70 +260,92 @@ function Get-TasteCardBox($lines, [bool]$isCompact = $false) {
     $winW = [int]($r.R - $r.L); $winH = [int]($r.B - $r.T)
     if ($winW -le 0 -or $winH -le 0) { return $null }
     $scale = Get-WindowDpiScale
-    $padEnd = [int][Math]::Round(16 * $scale)
-    $cardW = [Math]::Min($winW, [int][Math]::Round(460 * $scale))
-    $margin = [int][Math]::Round(12 * $scale)
+    if ($scale -le 1.01 -and $script:Win -eq [IntPtr]::Zero) {
+        foreach ($l in @($lines)) {
+            $m = $null
+            foreach ($dpiNeedle in @('选一个答案', '做完就能看到讲解', '还没开启讲解许可', '正在用开头几章', '这题选的是另一项', '对了', '开始读这本书', '看讲解', '允许这本书讲解')) {
+                $m = Find-Text @($l) $dpiNeedle
+                if ($m) { break }
+            }
+            if ($m -and $m.Y -ge [int]($winH * 0.35) -and ($m.Y2 - $m.Y1) -ge 22) {
+                $scale = [Math]::Min(2.0, [Math]::Max(1.0, [Math]::Round(($m.Y2 - $m.Y1) / 15.0, 2)))
+                break
+            }
+        }
+    }
+    $padH = [int][Math]::Round(16 * $scale)
+    $cardW = [Math]::Min([Math]::Max(1, $winW - 2 * $padH), [int][Math]::Round(460 * $scale))
+    $margin = [int][Math]::Round(16 * $scale)
 
-    $centerX1 = [Math]::Max(0, [int](($winW - $cardW) / 2) - $margin)
-    $centerX2 = [Math]::Min($winW, [int](($winW + $cardW) / 2) + $margin)
-    $rightX1 = [Math]::Max(0, $winW - $padEnd - $cardW - $margin)
-    $rightX2 = [Math]::Min($winW, $winW - $padEnd + $margin)
-
+    $centerX1 = [Math]::Max(0, [int][Math]::Floor(($winW - $cardW) / 2.0) - $margin)
+    $centerX2 = [Math]::Min($winW, [int][Math]::Ceiling(($winW + $cardW) / 2.0) + $margin)
     $dockedMaxH = [int][Math]::Round(376 * $scale)
     $dockedY1 = [Math]::Max(0, $winH - $dockedMaxH)
-    $legacyMaxH = [int][Math]::Round(516 * $scale)
-    $legacyY1 = [Math]::Max(0, $winH - $legacyMaxH - $margin)
+    $stripMinY = [Math]::Max($dockedY1, $winH - [int][Math]::Round(120 * $scale))
 
-    $info = Find-TasteCardAnchor $lines $legacyY1
+    $info = Find-TasteCardAnchor $lines $dockedY1 $centerX1 $centerX2 $stripMinY
     $anchor = $info.Anchor
     $topAnchor = $info.TopAnchor
+    $header = $info.Header
     $isStrip = $info.IsStrip
 
     if (-not $isCompact) {
         if ($winW -lt [int](520 * $scale)) { return $null }
         if (-not $anchor) { return $null }
         if (-not $topAnchor) {
-            foreach ($fsNeedle in @('选一个答案', '还没开启讲解许可')) {
+            foreach ($fsNeedle in @('选一个答案', '做完就能看到讲解', '还没开启讲解许可')) {
                 $fsHint = Find-Text $lines $fsNeedle
-                if ($fsHint -and $fsHint.Y -lt $legacyY1) { return $null }
+                if ($fsHint -and $fsHint.Y -lt $dockedY1) { return $null }
             }
         }
-        $inRight = ($anchor.X -ge [Math]::Max($rightX1, [int]($winW * 0.52)) -and $anchor.X -le $rightX2 -and $anchor.Y -ge $legacyY1 -and $anchor.Y -le $winH)
-        $inCenter = ([Math]::Abs($anchor.X - $winW / 2.0) -le ($cardW * 0.35) -and $anchor.Y -ge $dockedY1 -and $anchor.Y -le $winH)
-        if (-not ($inRight -or $inCenter)) { return $null }
-    }
-
-    $useRight = $false
-    if ($anchor) {
-        $centerMid = $winW / 2.0
-        $rightMid = $winW - $padEnd - ($cardW / 2.0)
-        if ([Math]::Abs($anchor.X - $rightMid) -lt [Math]::Abs($anchor.X - $centerMid)) {
-            $useRight = $true
+        if (-not $isStrip) {
+            $cardMid = $winW / 2.0
+            if ([Math]::Abs($anchor.X - $cardMid) -gt ($cardW * 0.35) -or $anchor.Y -lt $dockedY1 -or $anchor.Y -gt $winH) {
+                return $null
+            }
         }
     }
 
-    if ($isStrip -and -not $useRight -and $anchor.X -lt $centerX1) {
-        $x1 = 0; $x2 = $winW
-        $y1 = [Math]::Max($dockedY1, $anchor.Y1 - $margin)
-    } elseif ($useRight) {
-        $x1 = $rightX1; $x2 = $rightX2
-        $validTop = ($topAnchor -and $topAnchor.X -ge $x1 -and $topAnchor.X -le $x2 -and $topAnchor.Y -ge $legacyY1)
-        $y1 = if ($validTop) { [Math]::Max($legacyY1, $topAnchor.Y1 - $margin) } else { $legacyY1 }
-    } else {
-        $x1 = $centerX1; $x2 = $centerX2
-        $validTop = ($topAnchor -and $topAnchor.X -ge $x1 -and $topAnchor.X -le $x2 -and $topAnchor.Y -ge $dockedY1)
-        $y1 = if ($validTop) { [Math]::Max($dockedY1, $topAnchor.Y1 - $margin) } else { $dockedY1 }
+    if ($isStrip) {
+        return [pscustomobject]@{
+            X1 = 0
+            X2 = $winW
+            Y1 = [Math]::Max($dockedY1, $anchor.Y1 - $margin)
+            Y2 = $winH
+        }
     }
-    $y2 = $winH
-    [pscustomobject]@{ X1 = $x1; X2 = $x2; Y1 = $y1; Y2 = $y2 }
+
+    $x1 = $centerX1
+    $x2 = $centerX2
+    if ($header) {
+        $x1 = [Math]::Max(0, [Math]::Min($x1, $header.X1 - $margin))
+        $x2 = [Math]::Min($winW, [Math]::Max($x2, $header.X2 + $margin))
+    }
+    if ($topAnchor -and $topAnchor.X1 -ge $centerX1 -and $topAnchor.X2 -le $centerX2) {
+        $x1 = [Math]::Max(0, [Math]::Min($x1, $topAnchor.X1 - $margin))
+        $x2 = [Math]::Min($winW, [Math]::Max($x2, $topAnchor.X2 + $margin))
+    }
+
+    $y1 = $dockedY1
+    $headerGapMax = [int][Math]::Round(110 * $scale)
+    if ($topAnchor -and $topAnchor.Y -ge $dockedY1) {
+        $topEdge = $topAnchor.Y1
+        if ($header -and $header.Y1 -ge $dockedY1 -and $header.Y1 -lt $topEdge -and ($topEdge - $header.Y1) -le $headerGapMax) {
+            $topEdge = $header.Y1
+        }
+        $y1 = [Math]::Max($dockedY1, $topEdge - $margin)
+    } elseif ($header -and $header.HasClose -and $anchor -and $header.Y1 -ge $dockedY1 -and $header.Y1 -le $anchor.Y1 -and ($anchor.Y1 - $header.Y1) -le ($headerGapMax * 2)) {
+        $y1 = [Math]::Max($dockedY1, $header.Y1 - $margin)
+    }
+
+    [pscustomobject]@{ X1 = $x1; X2 = $x2; Y1 = $y1; Y2 = $winH }
 }
 
 function Select-TasteCardLines($lines, $cardBox) {
     if (-not $cardBox) { return @($lines) }
     return @($lines | Where-Object {
         $b = Get-LineBox $_
-        $cx = [int](($b.X1 + $b.X2) / 2)
-        $b.X2 -ge $b.X1 -and $cx -ge $cardBox.X1 -and $cx -le $cardBox.X2 -and $b.Y -ge $cardBox.Y1 -and $b.Y -le $cardBox.Y2
+        $b.X2 -ge $b.X1 -and $b.X1 -ge $cardBox.X1 -and $b.X2 -le $cardBox.X2 -and $b.Y -ge $cardBox.Y1 -and $b.Y -le $cardBox.Y2
     })
 }
 
@@ -326,21 +389,18 @@ function Get-TasteCardScrollPoint($lines, $cardBox) {
 }
 
 function Find-TasteOption($lines, $submit, $cardBox = $null) {
-    $scoped = if ($cardBox) {
-        @($lines | Where-Object {
-            $b = Get-LineBox $_
-            $cx = [int](($b.X1 + $b.X2) / 2)
-            $b.X2 -ge $b.X1 -and $cx -ge $cardBox.X1 -and $cx -le $cardBox.X2 -and $b.Y -ge $cardBox.Y1 -and $b.Y -le $cardBox.Y2
-        })
-    } else { $lines }
+    $scoped = if ($cardBox) { Select-TasteCardLines $lines $cardBox } else { @($lines) }
     $hint = Find-Text $scoped '选一个答案'
+    if (-not $hint) { $hint = Find-Text $scoped '做完就能看到讲解' }
     $lastRow = $null
     foreach ($line in $scoped) {
         $box = Get-LineBox $line
         if ($hint -and $box.Y1 -le $hint.Y2) { continue }
         if ($submit -and $box.Y2 -ge $submit.Y1) { continue }
+        if ($cardBox -and $box.Y2 -gt ($cardBox.Y2 - 6)) { continue }
         $text = $line.Text.Trim()
-        if ($text -match '^[○◯〇●]\s*\S') { return $box }
+        # 选项前的空心圆/实心圆，Windows 中文 OCR 常读成「。」或「·」。
+        if ($text -match '^[○◯〇●•·。◦]\s*\S') { return $box }
 
         # 小字号下 OCR 会漏掉空心圆。在首题卡里，提交钮正上方最后一行仍在可点的选项内。
         if ($submit -and $text -match '[\p{L}\p{N}]' -and $box.Y1 -gt 40 -and
@@ -357,12 +417,9 @@ function Find-TasteVerdict($lines) {
 
 function Test-TasteExplanation($lines, $verdict, $button, $cardBox = $null) {
     if (-not $verdict) { return $false }
-    foreach ($line in $lines) {
+    $scoped = if ($cardBox) { Select-TasteCardLines $lines $cardBox } else { @($lines) }
+    foreach ($line in $scoped) {
         $box = Get-LineBox $line
-        if ($cardBox) {
-            $cx = [int](($box.X1 + $box.X2) / 2)
-            if ($box.X2 -lt $box.X1 -or $cx -lt $cardBox.X1 -or $cx -gt $cardBox.X2 -or $box.Y -lt $cardBox.Y1 -or $box.Y -gt $cardBox.Y2) { continue }
-        }
         if ($box.Y1 -le $verdict.Y2 -or ($button -and $box.Y2 -ge $button.Y1)) { continue }
         $rawText = ([string]$line.Text).Trim()
         $text = $rawText -replace '\s', ''
@@ -404,7 +461,7 @@ function Complete-FirstTaste {
                 if (Find-Exact $cardLines $action) { Fail 2 "未进入可作答的首题，出现「$action」按钮，见 2-$tag.png" }
             }
         }
-        if ((Find-Text $cardLines '选一个答案') -or (Find-Exact $cardLines '看讲解')) { break }
+        if ((Has $cardLines @('选一个答案', '做完就能看到讲解')) -or (Find-Exact $cardLines '看讲解')) { break }
         if ((Get-Date) -ge $deadline) {
             if (Find-Exact $lines '放进一本书') { Fail 2 "选书后 240 秒仍在空书架，见 2-$tag.png" }
             Fail 2 "选书后 240 秒未进入可作答的首题，见 2-$tag.png"
@@ -1962,7 +2019,7 @@ try {
         $lines = Shot 2 $(if ($tries -eq 1) { 'imported' } else { "imported$tries" })
         # 只有云端书卡时，顶栏导入仍可能触发首次做题引导；以选书后的真实页面为准。
         if (-not $firstOpen -and ((Find-FirstTasteTry $lines) -or (Find-FirstTasteAllow $lines) -or
-            (Find-Text $lines '选一个答案') -or (Find-Text $lines '正在用开头几章') -or
+            (Has $lines @('选一个答案', '做完就能看到讲解', '正在用开头几章')) -or
             (Find-Exact $lines '看讲解') -or (Find-Exact $lines '再放一次') -or
             (Find-Exact $lines '再试一次') -or (Find-Exact $lines '先翻开这本书'))) {
             $firstOpen = $true

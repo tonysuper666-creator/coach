@@ -56,7 +56,7 @@ class CourseIntakeLiveWindowTest {
             val library = TextbookLibrary(root.resolve("library"), lazyPdfExtras = false)
             val books = listOf("Textbook", "Slides").map { role ->
                 val file = root.resolve("$role.md")
-                Files.writeString(file, names.joinToString("\n\n") { "## $it\nA synthetic $role example of $it." })
+                Files.writeString(file, names.joinToString("\n\n") { "## $it\nA synthetic $role example of $it. It carries enough body text to be a teaching page, not a title page, so the course keeps it as an exam point." })
                 library.stageBookImport(file).book
             }
             val courseId = library.withCourseDatabase { db ->

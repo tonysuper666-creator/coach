@@ -87,6 +87,8 @@ class CollectionQaLiveWindowTest {
             }
 
             val library = TextbookLibrary(libDir, lazyPdfExtras = false)
+            // TON-1984 (#793): the 伴读 drawer starts closed and the top HUD auto-hides; pin the HUD so the toggle is reachable.
+            BookHudPreferenceStore(library.directory).setPinned(true)
             val bSlides = library.importBook(slides)
             val bTextbook = library.importBook(textbook)
             val bTranscript = library.importBook(transcript)
@@ -258,7 +260,9 @@ class CollectionQaLiveWindowTest {
             }
 
             try {
-                // 1. Open ASK tab in companion drawer and switch to `整门课`
+                // 1. Open the companion drawer (closed by default since #793), then the ASK tab, and switch to `整门课`
+                waitFor("reader HUD toggle", window) { node(window, "immersive-companion-toggle") != null }
+                if (node(window, "immersive-companion-drawer") == null) click(window, "immersive-companion-toggle")
                 click(window, "companion-tab-ask")
                 click(window, "ask-scope-collection")
 

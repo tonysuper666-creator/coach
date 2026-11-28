@@ -49,10 +49,11 @@ class CourseLiveWindowTest {
         val window = edt { ComposeWindow().apply { title = "Coach · 考点地图"; setSize(1280, 900) } }
         try {
             val library = TextbookLibrary(root.resolve("library"), lazyPdfExtras = false)
+            BookHudPreferenceStore(library.directory).setPinned(true) // TON-1984 (#793): HUD auto-hides; pin it so 伴读 is reachable
             val names = listOf("Axial tilt", "Solar wind", "Lunar phase", "Transit depth", "Stellar parallax", "Orbital period", "Tidal locking")
             val books = listOf("Textbook", "Slides").map { role ->
                 val file = root.resolve("$role.md")
-                Files.writeString(file, names.joinToString("\n\n") { "## $it\nA synthetic $role example of $it." })
+                Files.writeString(file, names.joinToString("\n\n") { "## $it\nA synthetic $role example of $it. It carries enough body text to be a teaching page, not a title page, so the course keeps it as an exam point." })
                 library.stageBookImport(file).book
             }
             val (courseId, ordered) = library.withCourseDatabase { db ->
@@ -82,6 +83,7 @@ class CourseLiveWindowTest {
             assertNull(node(window, "exam-map-${ordered.last().topicId}"))
             val weakest = ordered.first()
             click(window, "exam-map-${weakest.topicId}")
+            openCompanionDrawer(window) // TON-1984 (#793): the 伴读 drawer starts closed; the answer field lives in it
             waitFor("visible answer field", window) {
                 controller.state.value.activeCourseTopicId == weakest.topicId &&
                     (node(window, "course-essay-input")?.boundsInWindow?.height ?: 0f) > 0f
@@ -258,6 +260,8 @@ class CourseLiveWindowTest {
             }
 
             val library1 = TextbookLibrary(libDir, lazyPdfExtras = false)
+            // TON-1984 (#793): the 伴读 drawer starts closed and the top HUD auto-hides; pin the HUD so the toggle is reachable.
+            BookHudPreferenceStore(library1.directory).setPinned(true)
             val controller1 = TextbookController(library1)
             val bHandbook = library1.stageBookImport(handbook).book
             val bSlides = library1.stageBookImport(wrongWeekSlides).book
@@ -399,6 +403,7 @@ class CourseLiveWindowTest {
                 // Open Week 6 topic -> verify source switcher, discrepancies block, `[12:30]` citation jump, and essay draft save
                 runBlocking { controller1.openCourse(courseId) }
                 click(window1, "course-topic-${week6TopicAfter.topicId}")
+                openCompanionDrawer(window1)
                 waitFor("course companion panel open", window1) {
                     node(window1, "course-companion-panel") != null &&
                         node(window1, "course-source-switcher") != null &&
@@ -411,6 +416,8 @@ class CourseLiveWindowTest {
                     controller1.state.value.book?.id == bTranscript.id
                 }
 
+                // Jumping to another book resets the reader, whose 伴读 drawer starts closed (#793): open it again to write.
+                openCompanionDrawer(window1)
                 // Type 300-word essay draft incrementally & verify live counter + SQLite persistence
                 setText(window1, "course-essay-input", typedDraft)
                 waitFor("essay draft persisted to SQLite", window1) {
@@ -676,6 +683,11 @@ class CourseLiveWindowTest {
             addFor(mediator, focusable)
         }
         return out
+    }
+
+    private fun openCompanionDrawer(window: ComposeWindow) {
+        waitFor("reader HUD toggle", window) { node(window, "immersive-companion-toggle") != null }
+        if (node(window, "immersive-companion-drawer") == null) click(window, "immersive-companion-toggle")
     }
 
     private fun click(window: ComposeWindow, tag: String) {

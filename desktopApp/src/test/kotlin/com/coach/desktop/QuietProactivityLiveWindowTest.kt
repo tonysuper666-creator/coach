@@ -198,6 +198,9 @@ class QuietProactivityLiveWindowTest {
                     sendKeyViaMediator(window, KeyEvent.VK_L, 'l')
                 }
                 waitFor("companion drawer open", window) { node(window, "single-book-companion") != null }
+                // The companion now explains the current page first; the cached chapter pack (with its jargon list)
+                // sits behind 「讲整章」. The pack in this fixture has no page anchors, so ask for the whole chapter.
+                if (node(window, "companion-change-scope") != null) click(window, "companion-change-scope")
                 jargonCollapsedSeen = waitUntilTrue(window, timeoutSeconds = 4) {
                     node(window, "companion-jargon-collapsed") != null
                 }

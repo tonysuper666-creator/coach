@@ -13,9 +13,6 @@ internal data class LiteraturePaperMeta(
 
 internal object LiteratureTextNorm {
     const val OCR_SIMILARITY_THRESHOLD = 0.98
-    const val OCR_CROP_CONFIRMED_FLOOR = 0.94
-    private const val OCR_WORD_ORDER_RECALL = 0.85
-    private val contentWord = Regex("""[a-zA-Z]{3,}|[\u3400-\u9FFF]{2,}""")
     private val ligature = Regex("[\uFB00-\uFB06]")
     private val mathAlnum = Regex("""[\x{1D400}-\x{1D7FF}]""")
     private val lineHyphen = Regex("""(?<=\p{L})[-\u2010\u2011]\s+(?=\p{Ll})""")
@@ -140,58 +137,17 @@ internal object LiteratureTextNorm {
     )
 
     /**
-     * Independent OCR check for a candidate quote:
-     * 1. Full-page 300 dpi OCR similarity >= [OCR_SIMILARITY_THRESHOLD] (0.98) passes directly.
-     * 2. Otherwise, targeted single-block crop OCR (which geometrically verifies a contiguous,
-     *    non-interleaved single-column span on the page) passes at >= 0.98, or at >= 0.94 when
-     *    >= 85% of alphabetic/CJK content words match in exact order (handling isolated math
-     *    symbols, subscripts, or hyperlink boxes that Tesseract cannot transcribe verbatim).
+     * Independent OCR check for a candidate quote (TON-1712 strict 0.98 gate):
+     * passes only when normalized full-page 300 dpi OCR or targeted single-block crop OCR
+     * achieves contiguous similarity >= [OCR_SIMILARITY_THRESHOLD] (0.98).
+     * Quotes that remain below 0.98 are rejected so targeted repair selects another candidate.
      */
     fun verifyOcrQuote(quote: String, fullPageOcr: String, cropOcr: String?): OcrQuoteVerdict {
         val fullSim = bestContiguousSimilarity(quote, fullPageOcr)
         if (fullSim >= OCR_SIMILARITY_THRESHOLD) return OcrQuoteVerdict(fullSim, true)
         val cropSim = if (!cropOcr.isNullOrBlank()) bestContiguousSimilarity(quote, cropOcr) else -1.0
         val best = maxOf(fullSim, cropSim)
-        if (best >= OCR_SIMILARITY_THRESHOLD) return OcrQuoteVerdict(best, true)
-        if (!cropOcr.isNullOrBlank() && best >= OCR_CROP_CONFIRMED_FLOOR) {
-            val recall = maxOf(orderedWordRecall(quote, cropOcr), orderedWordRecall(quote, fullPageOcr))
-            if (recall >= OCR_WORD_ORDER_RECALL) {
-                return OcrQuoteVerdict(best, true)
-            }
-        }
-        return OcrQuoteVerdict(best, false)
-    }
-
-    internal fun orderedWordRecall(quote: String, ocrText: String): Double {
-        val normQuote = normalize(quote).lowercase()
-        val qWords = contentWord.findAll(normQuote).map { it.value }.toList()
-        if (qWords.isEmpty()) return 0.0
-        val haystack = normalize(ocrText).lowercase()
-        val starts = LinkedHashSet<Int>()
-        for (a in 0 until minOf(3, qWords.size)) {
-            var pos = haystack.indexOf(qWords[a])
-            while (pos >= 0 && starts.size < 12) {
-                starts += pos
-                pos = haystack.indexOf(qWords[a], pos + 1)
-            }
-        }
-        if (starts.isEmpty()) return 0.0
-        val maxSpan = normQuote.length + 64
-        var best = 0
-        for (startPos in starts) {
-            var cursor = startPos
-            var matched = 0
-            for (word in qWords) {
-                val found = haystack.indexOf(word, cursor)
-                if (found >= 0 && found - startPos <= maxSpan) {
-                    matched++
-                    cursor = found + word.length
-                }
-            }
-            if (matched > best) best = matched
-            if (best == qWords.size) break
-        }
-        return best.toDouble() / qWords.size.toDouble()
+        return OcrQuoteVerdict(best, best >= OCR_SIMILARITY_THRESHOLD)
     }
 }
 

@@ -363,23 +363,32 @@ class LiteratureQuizTest {
         }
     }
 
-    @Test fun ocrVerificationHandlesMathSymbolsAndCropConfirmedQuotesWhileRejectingFabricated() {
-        // Unicode math italics (U+1D400..U+1D7FF) and minus sign (U+2212) normalize cleanly to ASCII.
+    @Test fun ocrVerificationNormalizesMathAndStrictlyEnforces098Threshold() {
+        // Unicode math italics (U+1D400..U+1D7FF) and minus sign (U+2212) normalize cleanly to >= 0.98.
         val mathQuote = "First, each question q\uD835\uDC56 in \uD835\uDC44\uD835\uDC3A has score \u22120.15 across samples."
         val ocrPlain = "First, each question qi in QG has score -0.15 across samples."
-        assertTrue(LiteratureTextNorm.bestContiguousSimilarity(mathQuote, ocrPlain) >= LiteratureTextNorm.OCR_SIMILARITY_THRESHOLD)
+        assertTrue(LiteratureTextNorm.verifyOcrQuote(mathQuote, ocrPlain, cropOcr = null).passed)
 
-        // Genuine sentence scoring ~0.9673 due to a boxed citation or Greek symbol passes when crop OCR confirms it.
-        val genuine = "The average difficulty of the generated exam items was compared using \u03B2\u0304AI \u2212 0.14 across all three cohorts in the field study."
-        val noisyFull = "The average difficulty of the generated exam items was compared using Bar - 0.14 across all three cohorts in the field study."
-        val sim = LiteratureTextNorm.bestContiguousSimilarity(genuine, noisyFull)
-        assertTrue(sim in 0.94..0.98, "Expected similarity in [0.94, 0.98), got $sim")
-        assertFalse(LiteratureTextNorm.verifyOcrQuote(genuine, noisyFull, cropOcr = null).passed)
-        assertTrue(LiteratureTextNorm.verifyOcrQuote(genuine, noisyFull, cropOcr = noisyFull).passed)
+        // Missing negation in full-page OCR (0.9529) paired with an unrelated crop (0.2000) MUST fail.
+        val negated = "The resulting change was not significant across all three cohorts in the field study."
+        val missingNot = negated.replace("not ", "")
+        val unrelatedCrop = "Measurements were repeated each morning."
+        val missingNotSim = LiteratureTextNorm.bestContiguousSimilarity(negated, missingNot)
+        val unrelatedCropSim = LiteratureTextNorm.bestContiguousSimilarity(negated, unrelatedCrop)
+        assertTrue(missingNotSim in 0.94..0.97, "Expected missing-negation full-page sim ~0.9529, got $missingNotSim")
+        assertTrue(unrelatedCropSim < 0.30, "Expected unrelated crop sim < 0.30, got $unrelatedCropSim")
+        val negatedVerdict = LiteratureTextNorm.verifyOcrQuote(negated, missingNot, unrelatedCrop)
+        assertFalse(negatedVerdict.passed, "Opposite-meaning quote missing 'not' must be rejected")
 
-        // Fabricated or interleaved quote must still fail even if a crop string is supplied.
-        val fabricated = "The average difficulty of unrelated archive specimens moved across facing margin columns in the study."
-        assertFalse(LiteratureTextNorm.verifyOcrQuote(fabricated, noisyFull, cropOcr = noisyFull).passed)
+        // A quote scoring 0.9673 (< 0.98) on both full-page and crop OCR MUST be rejected so repair picks another candidate.
+        val subThreshold = "The average difficulty of the generated exam items was compared using \u03B2\u0304AI \u2212 0.14 across all three cohorts in the field study."
+        val noisy0967 = "The average difficulty of the generated exam items was compared using Bar - 0.14 across all three cohorts in the field study."
+        val subSim = LiteratureTextNorm.bestContiguousSimilarity(subThreshold, noisy0967)
+        assertTrue(subSim in 0.95..0.979, "Expected sub-0.98 similarity, got $subSim")
+        assertFalse(LiteratureTextNorm.verifyOcrQuote(subThreshold, noisy0967, cropOcr = noisy0967).passed)
+
+        // Targeted crop OCR that reaches >= 0.98 still rescues a genuine quote when full-page OCR is noisy.
+        assertTrue(LiteratureTextNorm.verifyOcrQuote(negated, unrelatedCrop, cropOcr = negated).passed)
     }
 
     private fun handInput(): LiteratureInput = LiteratureInput(

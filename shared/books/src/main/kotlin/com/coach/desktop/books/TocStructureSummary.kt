@@ -32,7 +32,7 @@ internal fun TocStructureSummary(
     onEditChapter: (suspend (StructureEdit) -> Unit)?,
 ) {
     val colors = CoachTheme.colors
-    val count = remember(book.tocNodes) { book.tocNodes.count { it.kind == TocNodeKind.CHAPTER } }
+    val count = remember(book) { BookMapSkeleton.chapters(book).size }
     val source = when (book.structure?.source) {
         HeadingSource.EPUB_TOC.name, HeadingSource.PDF_OUTLINE.name, HeadingSource.WORD_STYLE.name, HeadingSource.MANUAL.name -> ""
         else -> "自动识别 · "

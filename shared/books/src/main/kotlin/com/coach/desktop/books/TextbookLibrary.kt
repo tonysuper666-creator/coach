@@ -1544,7 +1544,8 @@ internal class TextbookLibrary(
             } else emptyList()
             Triple(pdf.numberOfPages, extractBookPdfOutline(pdf), aspects)
         }
-        val needTypography = !BookTocWaterfall.willStageASucceed(outline, initialCount)
+        val hasAbstract = LiteratureMetadata.hasOpeningAbstract(existingByPage[1]?.text.orEmpty())
+        val needTypography = !BookTocWaterfall.willStageASucceed(outline, initialCount, hasAbstract)
         val preserveExistingPages = isLegacyTocRebuild && (1..initialCount).all { p -> existingByPage[p] != null }
         val indexedPages = ArrayList<BookPage>(initialCount)
         val typographyLines = LinkedHashMap<Int, List<PageLineTypography>>()
@@ -2458,7 +2459,8 @@ internal class TextbookLibrary(
             "pdf" -> runCatching {
                 BookPdfLoader.read(file.toFile()) { pdf ->
                     val items = extractBookPdfOutline(pdf)
-                    if (items.isEmpty()) {
+                    val hasAbstract = LiteratureMetadata.hasOpeningAbstract(current.page(1)?.text.orEmpty())
+                    if (!BookTocWaterfall.willStageASucceed(items, pdf.numberOfPages, hasAbstract)) {
                         typographyLines = buildMap {
                             for (p in 1..minOf(pdf.numberOfPages, 5000)) {
                                 if (current.page(p)?.ocr != true) {

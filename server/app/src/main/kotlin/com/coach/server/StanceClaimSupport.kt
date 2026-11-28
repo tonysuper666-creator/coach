@@ -666,17 +666,43 @@ internal object StanceClaimSupport {
         "私事" to setOf("private", "personal"),
     )
 
+    /**
+     * 跨语种高危句分句核验中可跳过的纯汉语结构虚字/量词/连接字；
+     * 严禁收录具体实体名词或具体行为/领域动词（如乌鸦、宝石、灯、身体、组成等）。
+     */
+    private val zhCrossScriptGlueChars: Set<Char> = (
+        "切皆即既仍尚虽却便才乃遂至由具含括涉非于性态层式度且又但而与和同该此自全整总互相之间内外" +
+            "盏座张份双对第"
+        ).toSet()
+
     private fun isCrossScriptClauseGrounded(
         clause: String,
         evidenceQuote: String,
         evLatinStems: Set<String>,
         evNums: Set<String>,
+        allowedLexiconChars: Set<Char>,
+        zhAttributionFramingTerms: List<String>,
     ): Boolean {
+        val clauseSimp = toSimplified(clause)
         val clauseNums = extractCanonicalNumbers(clause, forClaim = true)
-        if (clauseNums.any { it != "1" && it in evNums }) return true
         val clauseLatin = extractLatinContentStems(clause)
-        if (clauseLatin.any { it in evLatinStems }) return true
-        return matchedEnglishWordsInChineseClause(toSimplified(clause), evidenceQuote).isNotEmpty()
+        val hasAnchor = clauseNums.any { it != "1" && it in evNums } ||
+            clauseLatin.any { it in evLatinStems } ||
+            matchedEnglishWordsInChineseClause(clauseSimp, evidenceQuote).isNotEmpty()
+        if (!hasAnchor) return false
+
+        var stripped = clauseSimp
+        for (term in zhAttributionFramingTerms) {
+            stripped = stripped.replace(term, "")
+        }
+        val contentChars = stripped.filter {
+            it in '\u4e00'..'\u9fff' && it !in zhStopChars && it !in zhCrossScriptGlueChars
+        }.toSet()
+        if (contentChars.isEmpty()) {
+            return clauseLatin.any { it in evLatinStems } || clauseNums.any { it != "1" && it in evNums }
+        }
+        if (allowedLexiconChars.isEmpty()) return false
+        return contentChars.all { it in allowedLexiconChars }
     }
 
     /**
@@ -786,6 +812,20 @@ internal object StanceClaimSupport {
                 return sentenceLatin.isNotEmpty() && sentenceLatin.any { it in evLatinStems }
             }
 
+            val allowedLexiconChars = HashSet<Char>()
+            for (m in latinTokenRegex.findAll(evidenceQuote)) {
+                val raw = m.value.lowercase(Locale.ROOT)
+                if (raw.length < 3 || raw in enStopwords) continue
+                for (stem in englishStems(raw)) {
+                    if (stem in enStopwords) continue
+                    enToZhLexicon[stem]?.forEach { zhTerm ->
+                        for (ch in toSimplified(zhTerm)) {
+                            if (ch in '\u4e00'..'\u9fff') allowedLexiconChars += ch
+                        }
+                    }
+                }
+            }
+
             val clauses = compoundClauseSplitRegex.split(sentenceText)
                 .map { it.trim().trimEnd('。', '！', '？', '.', '!', '?').trim() }
                 .filter { it.isNotEmpty() }
@@ -801,7 +841,14 @@ internal object StanceClaimSupport {
             }
             val clausesToVerify = if (substantive.isNotEmpty()) substantive else listOf(sentenceText)
             return clausesToVerify.all { clause ->
-                isCrossScriptClauseGrounded(clause, evidenceQuote, evLatinStems, evNums)
+                isCrossScriptClauseGrounded(
+                    clause = clause,
+                    evidenceQuote = evidenceQuote,
+                    evLatinStems = evLatinStems,
+                    evNums = evNums,
+                    allowedLexiconChars = allowedLexiconChars,
+                    zhAttributionFramingTerms = zhAttributionFramingTerms,
+                )
             }
         }
 

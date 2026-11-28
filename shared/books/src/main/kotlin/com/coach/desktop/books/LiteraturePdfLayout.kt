@@ -311,8 +311,9 @@ internal object LiteratureMetadata {
         val pageTitleSpecial = extractFrontPageTitle(frontLines)?.let(::sanitizeDisplayTitle)
             ?.takeIf { isUsefulTitle(it) }
         // A coursepack cover's "Book title:" is the collection. The chapter title is printed on a later page.
-        val bodyChapter = if (chapterLabeled == null && workLabeled == null && pageTitleSpecial == null && bookLabeled != null) {
-            inBodyChapterTitle(pages, bookLabeled)
+        val collection = bookLabeled ?: pdfTitle
+        val bodyChapter = if (chapterLabeled == null && workLabeled == null && pageTitleSpecial == null && collection != null) {
+            inBodyChapterTitle(pages, collection)
         } else {
             null
         }
@@ -347,7 +348,7 @@ internal object LiteratureMetadata {
             null
         }
         val finalTitle = sanitizeDisplayTitle(
-            pdfTitle ?: pageTitle ?: preferredStored ?: academicPageTitle ?: fileTitle ?: unlabeled ?: decodedStored ?: strippedStem,
+            bodyChapter ?: pdfTitle ?: pageTitle ?: preferredStored ?: academicPageTitle ?: fileTitle ?: unlabeled ?: decodedStored ?: strippedStem,
         ).take(220)
         // Priority: chapter or article label, then the title printed above the author, then a non-slug stored title.
         val finalAuthor = formatAuthorList((labeledAuthor ?: pdfAuthor ?: plainAuthor ?: expandedFileAuthor).orEmpty())
@@ -577,7 +578,64 @@ internal object LiteratureMetadata {
                 chapterAt(lines, index, bookKey)?.let { return it }
             }
         }
+        return wrappedChapterTitle(pages, bookKey)
+    }
+
+    /**
+     * A chapter printed under the coursepack cover can be two or more title lines and then the
+     * first sentence, with no author line between them. A single section heading is not this.
+     */
+    private fun wrappedChapterTitle(pages: List<String>, bookKey: String): String? {
+        val repeated = repeatedOpeningLines(pages)
+        pages.forEachIndexed { pageIndex, page ->
+            val lines = page.lines().map(String::trim).filter(String::isNotEmpty).take(24)
+            val start = if (pageIndex == 0) {
+                val lastLabel = lines.indexOfLast { titledLabel.matches(it) || fieldStop.matches(it) }
+                if (lastLabel < 0) lines.size else lastLabel + 1
+            } else {
+                0
+            }
+            var index = start
+            while (index < lines.size) {
+                val line = lines[index]
+                if (line in repeated) {
+                    index++
+                    continue
+                }
+                if (!chapterLine(line)) {
+                    if (line.length >= 40 && line.last() in ".!?。！？") return@forEachIndexed
+                    index++
+                    continue
+                }
+                val run = mutableListOf<String>()
+                while (index < lines.size && run.size < 4 && chapterLine(lines[index]) && lines[index] !in repeated) {
+                    run += lines[index]
+                    index++
+                }
+                val after = lines.getOrNull(index).orEmpty()
+                val sentence = after.length >= 40 && after.last() in ".!?。！？"
+                if (run.size >= 2 && sentence && !opensChapter(after)) {
+                    val title = sanitizeDisplayTitle(run.joinToString(" "))
+                    val key = titleKey(title)
+                    val usable = key.isNotEmpty() && key != bookKey && !bookKey.startsWith(key) && !key.startsWith(bookKey) &&
+                        isUsefulTitle(title)
+                    if (usable) return title
+                }
+                // One section heading, or a title already claimed by the author-line path, ends this page.
+                return@forEachIndexed
+            }
+        }
         return null
+    }
+
+    private fun repeatedOpeningLines(pages: List<String>): Set<String> {
+        val counts = mutableMapOf<String, Int>()
+        for (page in pages) {
+            page.lines().map(String::trim).filter { it.length in 4..80 }.take(3).toSet().forEach { line ->
+                counts[line] = (counts[line] ?: 0) + 1
+            }
+        }
+        return counts.filterValues { it >= 2 }.keys
     }
 
     private fun chapterAt(lines: List<String>, index: Int, bookKey: String): String? {
@@ -585,10 +643,14 @@ internal object LiteratureMetadata {
         if (!chapterLine(line)) return null
         var title = line
         var nextIndex = index + 1
-        val second = lines.getOrNull(nextIndex)
-        if (second != null && chapterLine(second) && second.substringBefore(' ').lowercase() in titleSmallWords) {
-            title = "$line $second"
-            nextIndex++
+        while (nextIndex < lines.size && title.split(Regex("""\s+""")).size < 18) {
+            val second = lines[nextIndex]
+            if (chapterLine(second) && second.substringBefore(' ').lowercase() in titleSmallWords) {
+                title = "$title $second"
+                nextIndex++
+            } else {
+                break
+            }
         }
         val after = lines.getOrNull(nextIndex).orEmpty()
         if (!opensChapter(after)) return null

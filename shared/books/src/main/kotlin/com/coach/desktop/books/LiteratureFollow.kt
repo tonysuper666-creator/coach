@@ -192,9 +192,12 @@ internal object LiteratureSections {
                 !isDanglingFragment(book, excerpt, headers)
         }
         if (usable.isEmpty()) return emptyList()
-        val marks = headingMarks(book, headers)
-            .filter { beforeNotes(it.pdfPage, it.offset, notes) }
-            .filter { headingOnAProsePage(it, usable) }
+        val marks = withoutWrappedChapterTitles(
+            book,
+            headingMarks(book, headers)
+                .filter { beforeNotes(it.pdfPage, it.offset, notes) }
+                .filter { headingOnAProsePage(it, usable) },
+        )
         val populated = marks.filterIndexed { index, mark ->
             val next = marks.getOrNull(index + 1)
             usable.any { excerpt ->
@@ -226,9 +229,41 @@ internal object LiteratureSections {
 
     fun pickStop(sentences: List<FollowSentence>, accepts: (FollowSentence) -> Boolean): FollowSentence? {
         val ranked = sentences.withIndex().sortedWith(
-            compareByDescending<IndexedValue<FollowSentence>> { score(it.value.quote) }.thenBy { it.index },
+            compareByDescending<IndexedValue<FollowSentence>> { score(proseAfterTitleBlock(it.value.quote)) }.thenBy { it.index },
         )
-        return ranked.firstOrNull { LiteraturePassages.bodySentence(it.value.quote) && accepts(it.value) }?.value
+        for (item in ranked) {
+            val candidate = item.value.copy(quote = proseAfterTitleBlock(item.value.quote))
+            if (LiteraturePassages.bodySentence(candidate.quote) && accepts(candidate)) return candidate
+        }
+        return null
+    }
+
+    /**
+     * A wrapped chapter title has no final period, so the candidate layer glues it to the first
+     * body sentence. The stop quote keeps that sentence only.
+     */
+    private fun proseAfterTitleBlock(quote: String): String {
+        val lines = quote.lines()
+        var index = 0
+        var titles = 0
+        while (index < lines.size) {
+            val line = lines[index].trim()
+            if (line.isEmpty()) {
+                index++
+                if (titles >= 2) break
+                continue
+            }
+            val titleLike = line.length in 4..80 &&
+                !endPunct.containsMatchIn(line) &&
+                !keywordHeading.matches(line) &&
+                isTitleCase(line)
+            if (!titleLike) break
+            titles++
+            index++
+        }
+        if (titles < 2) return quote
+        val rest = lines.drop(index).joinToString("\n").trim()
+        return rest.ifBlank { quote }
     }
 
     private fun score(quote: String): Int {
@@ -288,6 +323,40 @@ internal object LiteratureSections {
             excerpt.anchor.pdfPage == mark.pdfPage && excerpt.anchor.startUtf16 > mark.offset
         }
     }
+
+    /**
+     * A chapter title wrapped over two or more lines sits on the same page as the first sentence.
+     * Those lines are not an outline. Keyword and Chinese headings stay.
+     */
+    private fun withoutWrappedChapterTitles(book: Textbook, marks: List<HeadingMark>): List<HeadingMark> {
+        if (marks.size < 2) return marks
+        val drop = BooleanArray(marks.size)
+        var index = 0
+        while (index < marks.size) {
+            var end = index
+            while (end + 1 < marks.size && sameTitleRun(book, marks[end], marks[end + 1])) end++
+            val wrapped = end > index && (index..end).none { markIndex ->
+                val title = marks[markIndex].title
+                keywordHeading.matches(title) || title.count { it.code in 0x3400..0x9fff } >= 2
+            }
+            if (wrapped) {
+                for (markIndex in index..end) drop[markIndex] = true
+            }
+            index = end + 1
+        }
+        return marks.filterIndexed { markIndex, _ -> !drop[markIndex] }
+    }
+
+    private fun sameTitleRun(book: Textbook, left: HeadingMark, right: HeadingMark): Boolean {
+        if (left.pdfPage != right.pdfPage || right.offset <= left.offset) return false
+        val page = book.pages.firstOrNull { it.number == left.pdfPage } ?: return false
+        val text = pageText(page)
+        if (left.offset > text.length || right.offset > text.length) return false
+        val lines = text.substring(left.offset, right.offset).lines().drop(1).map(String::trim).filter(String::isNotEmpty)
+        return lines.all { line -> line.length <= 80 && !endPunct.containsMatchIn(line) && isTitleCase(line) }
+    }
+
+    private fun pageText(page: BookPage): String = page.guideRegions.joinToString("\n\n") { it.text }
 
     private fun headingMarks(book: Textbook, headers: Set<String>): List<HeadingMark> {
         val marks = mutableListOf<HeadingMark>()

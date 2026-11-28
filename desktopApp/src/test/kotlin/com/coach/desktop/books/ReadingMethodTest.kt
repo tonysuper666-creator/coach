@@ -11,6 +11,36 @@ import kotlin.test.assertTrue
 
 class ReadingMethodTest {
     @Test
+    fun aPaperAboutExercisesKeepsItsResearchReadingAdvice() {
+        val book = Textbook(
+            id = "research",
+            title = "Evaluating Practice Sets",
+            format = "pdf",
+            pages = listOf(BookPage(1, "Abstract\nWe evaluate an exercise corpus.\nExercises\na=b=c=d=e")),
+        )
+        val signals = ReadingMethodSignalsReader.fromBook(book)
+        assertTrue(signals.exerciseSections > 0)
+        assertTrue(signals.formulaMarks >= ReadingMethodSelector.FORMULA_MARKS_FOR_TEXTBOOK)
+        val choice = ReadingMethodSelector.choose(signals)
+        assertEquals(ReadingMethod.DURING, choice.method)
+        assertTrue(choice.reason.contains("论文"))
+        assertEquals(ReadingMethod.AFTER, ReadingMethodSelector.choose(signals.copy(forReview = true)).method)
+    }
+
+    @Test
+    fun lengthAndIncidentalEnglishWordsDoNotEstablishGenre() {
+        val book = Textbook(
+            id = "unknown",
+            title = "Collected Writings",
+            format = "epub",
+            pages = listOf(BookPage(1, "An introduction to abstract art and its history.")),
+        )
+        val signals = ReadingMethodSignalsReader.fromBook(book).copy(pageCount = 200, chapterCount = 10)
+        assertEquals(null, signals.genre)
+        assertFalse("每章一个论点" in ReadingMethodSelector.choose(signals).reason)
+    }
+
+    @Test
     fun tenBookBaselinePicksTheMethodAReaderWouldExpect() {
         val argument = "这是按章展开的论述，没有成套习题，读到一节就停下来，用自己的话说。"
         val literature = "这是文学作品，读到一节就停一下，用自己的话说刚刚读到的意思。"

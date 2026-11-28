@@ -1420,7 +1420,7 @@ internal fun CompanionAskPane(
                                         book = book,
                                         allBlocks = allBlocks,
                                         answer = stanceAns,
-                                        bookDefaultStance = detStance?.defaultStance,
+                                        bookDefaultStance = detStance?.classifiedStance,
                                         bookSecondaryStance = detStance?.secondaryStance,
                                         bookGuards = detStance?.guards.orEmpty(),
                                         showReaderPage = true,

@@ -425,7 +425,7 @@ internal object ReadingMethodSignalsReader {
         return count
     }
 
-    fun fromBook(book: Textbook, materialKind: String? = null, sourceName: String? = null): ReadingMethodSignals {
+    fun fromBook(book: Textbook, materialKind: String? = null, sourceName: String? = null, sampled: Boolean = false): ReadingMethodSignals {
         val titles = book.tocNodes.map { it.title }
         val cueText = (titles + book.title).joinToString("\n")
         val exerciseNodes = book.tocNodes.filter { exerciseHeading.matches(it.title.trim()) }
@@ -440,7 +440,7 @@ internal object ReadingMethodSignalsReader {
         var formulaMarks = 0
         val bodyExercisePages = HashSet<Int>()
         var seen = 0
-        for (page in book.pages) {
+        for (page in if (sampled) book.pages.take(40) else book.pages) {
             if (page.number < bodyStart) continue
             if (seen < 40 && formulaMarks < 12) {
                 seen++

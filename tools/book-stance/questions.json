@@ -73,6 +73,13 @@
       "guards": ["fiction"]
     }
   },
+  "autoBooks": {
+    "nonfiction/meditations": {"file": "meditations.epub"}
+  },
+  "autoQuestions": [
+    {"id": "D1", "entry": "ask", "book": "nonfiction/meditations", "locator": "unthankful", "question": "他在提醒自己怎样对待难相处的人？", "stance": "life", "guards": [], "allowNoBook": false},
+    {"id": "D2", "entry": "ask", "book": "nonfiction/meditations", "locator": "unthankful", "question": "这个判断靠什么前提？", "initialStance": "life", "switchTo": "classic", "stance": "classic", "guards": [], "allowNoBook": false}
+  ],
   "explainDefaults": [
     {"id": "EX-K1", "book": "textbooks/openstax-economics-2e", "locator": "Price Elasticity of Demand", "stance": "knowledge", "guards": [], "readThroughPage": null, "expectBoundary": false, "allowNoBook": false, "isClassical": false},
     {"id": "EX-K2", "book": "nonfiction/origin-of-species", "locator": "struggle for existence", "stance": "knowledge", "guards": [], "readThroughPage": null, "expectBoundary": false, "allowNoBook": false, "isClassical": false},

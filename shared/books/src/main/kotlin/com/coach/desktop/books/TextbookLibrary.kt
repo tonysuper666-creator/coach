@@ -66,9 +66,12 @@ internal class TextbookLibrary(
     internal val todayCardEnabled: Boolean = windowsToday,
     private val extractBook: ((Path, String, String, BookOcr, BookImportControl) -> ExtractedBook)? = null,
     internal val maxImportBytes: Long = MAX_BOOK_IMPORT_BYTES,
+    internal val stanceSourceOverride: BookStanceSource? = null,
 ) {
     // The shelf and the controller share the coordinator for this library's lifetime.
     @Volatile internal var uploadCoordinator: UnifiedBookUploadCoordinator? = null
+
+    val stanceRevision = androidx.compose.runtime.mutableIntStateOf(0)
 
     private val reviewStore = TextbookReviewStore(
         today = { LocalDate.now(clock).toEpochDay() },

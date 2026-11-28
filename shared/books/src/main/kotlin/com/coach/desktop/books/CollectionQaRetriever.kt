@@ -617,8 +617,7 @@ internal object CollectionQaRetriever {
             val res = runCatching {
                 val loaded = runCatching { library.book(mat.bookId) }.getOrNull()
                 if (loaded != null) stanceSource.resolve(loaded)
-                else if (stanceSource is ForcedFileBookStanceSource) stanceSource.resolveByBookId(mat.bookId)
-                else BookStanceResolution.Undetermined
+                else ForcedFileBookStanceSource(library.directory).resolveByBookId(mat.bookId)
             }.getOrDefault(BookStanceResolution.Undetermined)
             if (res is BookStanceResolution.Determined) {
                 determinedByBookId[mat.bookId] = res

@@ -405,6 +405,7 @@ internal fun LibraryHome(
                                     },
                                     compact = true,
                                     tag = "home-mode-trigger",
+                                    library = library,
                                 )
                                 PrimaryButton(
                                     onClick = onRead,
@@ -457,6 +458,7 @@ internal fun LibraryHome(
                                     },
                                     compact = true,
                                     tag = "home-mode-trigger",
+                                    library = library,
                                 )
                                 PrimaryButton(
                                     onClick = { onOpenBook(focusSummary.id) },

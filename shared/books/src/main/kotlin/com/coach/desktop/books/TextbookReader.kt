@@ -226,9 +226,7 @@ internal fun TextbookReader(
     val learnableSelection = chosen?.takeIf { it.text.trim().length <= 4_000 }
     val explainer = remember(library, explainProvider) { explainProvider ?: BookExplainer(library = library) }
     val explainConsent = remember(library) { ExplainConsent(library.directory) }
-    val bookStanceResolution = remember(book.id, library) {
-        BookStanceSources.forLibrary(library).resolve(book)
-    }
+    val bookStanceResolution = rememberBookStance(book, library)
     val bookTotalPages = remember(book.id, book.pages) {
         maxOf(book.pages.size, book.pages.maxOfOrNull { it.number } ?: 1)
     }
@@ -414,7 +412,7 @@ internal fun TextbookReader(
             }
             val result = try {
                 if (!explainer.loaded) explainer.load()
-                val stanceReq = (bookStanceResolution as? BookStanceResolution.Determined)?.let { det ->
+                val stanceReq = currentBookStance(book, library)?.let { det ->
                     ExplainStanceRequest(
                         stance = stanceOverride ?: det.defaultStance,
                         guards = det.guards,

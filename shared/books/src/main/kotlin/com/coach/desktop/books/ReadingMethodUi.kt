@@ -21,6 +21,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import com.coach.protocol.BookStance
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -185,6 +188,7 @@ internal fun ReadingMethodPanel(
             )
         }
         Text(state.reason, style = MaterialTheme.typography.bodySmall, color = colors.fgSecondary, modifier = Modifier.testTag("reading-method-reason"))
+        BookStancePreference(book, library)
         if (plan == null) {
             Text("翻到正文的一章，再按这个学法走。", style = MaterialTheme.typography.bodySmall, color = colors.fgSecondary)
             return@Column
@@ -474,4 +478,50 @@ private fun stepTitle(method: ReadingMethod, step: String): String = when (step)
     "RETURN" -> "读后 · 错的回书看"
     "DONE" -> "${method.title} · 这一章走完了"
     else -> method.title
+}
+
+@Composable
+internal fun BookStancePreference(book: Textbook, library: TextbookLibrary) {
+    val colors = CoachTheme.colors
+    val stance = rememberBookStance(book, library) as? BookStanceResolution.Determined
+    val scope = rememberCoroutineScope()
+    var saving by remember(book.id) { mutableStateOf(false) }
+    var saveFailed by remember(book.id) { mutableStateOf(false) }
+    fun selectStance(option: BookStance?) {
+        if (saving) return
+        saving = true
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            try {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { BookStanceLocks.write(library, book, option) }
+                saveFailed = false
+            } catch (e: java.sql.SQLException) {
+                saveFailed = true
+            } finally {
+                saving = false
+            }
+        }
+    }
+    if (stance != null) {
+        Text("这本书怎么回答", style = MaterialTheme.typography.titleSmall)
+        if (stance.reason.isNotBlank()) {
+            val reason = if (stance.source == "locked") "自动判断原先选了「" + stance.classifiedStance.headerLabel + "」。" + stance.reason else stance.reason
+            Text(reason, style = MaterialTheme.typography.bodySmall, color = colors.fgSecondary)
+        }
+        AdjustmentPillRow(
+            label = "立场", options = BookStance.entries, selected = stance.defaultStance,
+            optionLabel = { option -> when (option) {
+                BookStance.KNOWLEDGE -> "知识"
+                BookStance.LIFE -> "人生"
+                BookStance.CLASSIC -> "古籍"
+                BookStance.ESOTERIC -> "玄学"
+                BookStance.ORIGINAL -> "只看原文"
+            } },
+            optionTag = { "book-stance-" + it.wire },
+            onSelect = ::selectStance,
+        )
+        if (stance.source == "locked") {
+            V7TextButton(onClick = { selectStance(null) }) { Text("恢复自动判断") }
+        }
+    }
+    if (saveFailed) Text("这次选择没能保存，可以再选一次。", style = MaterialTheme.typography.bodySmall)
 }

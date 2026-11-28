@@ -11,12 +11,7 @@ import kotlinx.serialization.json.jsonObject
 import java.nio.file.Files
 import java.nio.file.Path
 
-/**
- * 书的回答立场来源接口（TON-1976 §7 / TON-1977 #1）：
- * 只有「已判定（立场 + 两个限制标记，一起给）」和「未判定」两种结果。
- * 「未判定」时走旧路径，绝不兜底成 `knowledge`，确保上线边界不出现「有立场、没限制」的书。
- * 阶段 2（TON-1979）将替换默认实现为自动判类型 + 读者锁定，同时保留测试文件实现。
- */
+/** A title, its content-based restrictions, and the origin of its current answer preference. */
 internal sealed interface BookStanceResolution {
     data class Determined(
         val defaultStance: BookStance,
@@ -24,12 +19,13 @@ internal sealed interface BookStanceResolution {
         val guards: Set<BookStanceGuard> = emptySet(),
         val source: String = "forced",
         val reason: String = "",
+        val classifiedStance: BookStance = defaultStance,
     ) : BookStanceResolution
 
     data object Undetermined : BookStanceResolution
 }
 
-internal interface BookStanceSource {
+internal fun interface BookStanceSource {
     fun resolve(book: Textbook): BookStanceResolution
 }
 
@@ -107,11 +103,29 @@ internal class ForcedFileBookStanceSource(
     }
 }
 
-/**
- * 默认立场解析入口。阶段 1 使用 [ForcedFileBookStanceSource]；
- * 阶段 2（TON-1979）可在保留测试文件优先级的同时替换默认工厂。
- */
+@androidx.compose.runtime.Composable
+internal fun rememberBookStance(book: Textbook, library: TextbookLibrary?): BookStanceResolution {
+    return androidx.compose.runtime.produceState<BookStanceResolution>(
+        BookStanceResolution.Undetermined, book.id, book.pages, book.structure, library, library?.stanceRevision?.intValue,
+    ) {
+        value = currentBookStance(book, library) ?: BookStanceResolution.Undetermined
+    }.value
+}
+
+internal suspend fun currentBookStance(book: Textbook, library: TextbookLibrary?): BookStanceResolution.Determined? =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        library?.let { BookStanceSources.forLibrary(it).resolve(book) as? BookStanceResolution.Determined }
+    }
+
 internal object BookStanceSources {
-    fun forLibrary(library: TextbookLibrary): BookStanceSource =
-        ForcedFileBookStanceSource(library.directory)
+    fun forLibrary(library: TextbookLibrary): BookStanceSource {
+        library.stanceSourceOverride?.let { return it }
+        val forced = ForcedFileBookStanceSource(library.directory)
+        return BookStanceSource { book ->
+            val base = forced.resolve(book) as? BookStanceResolution.Determined ?: book.automaticStance
+            val lock = BookStanceLocks.read(library, book)
+            if (lock == null) base else base.copy(defaultStance = lock,
+                secondaryStance = base.secondaryStance?.takeIf { it != lock }, source = "locked")
+        }
+    }
 }

@@ -52,6 +52,13 @@ internal data class Textbook(
     /** Pages whose content stream could not be read. The rest of the book stays open. */
     val damagedPages: List<Int> = emptyList(),
 ) {
+    val automaticStance by lazy {
+        val signals = ReadingMethodSignalsReader.fromBook(this, sampled = true)
+        val opening = pages.take(BookReadingGenre.OPENING_PAGES)
+        val body = BookReadingGenre.bodyPages(pages.size).map { pages[it - 1] }
+        BookStanceClassifier.classify(this, signals, (opening + body).joinToString("\n") { it.text.take(BookReadingGenre.SAMPLE_CHARS) })
+    }
+    val stanceEditionSketch by lazy { editionSketch(this) }
     val tocNodes: List<BookTocNode> get() = structure?.tocNodes.orEmpty()
     val bodyStart: BookPageAnchor by lazy { BookBoundaries.bodyStart(pages, structure, correctedBodyPage) }
     val chapterSpans: List<BookChapterSpan> by lazy { BookChapterResolver.resolve(this) }

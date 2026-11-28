@@ -27,14 +27,15 @@ class LiteratureQuizService(private val bridge: BridgeClient) {
             put("blocks", blocks)
         }.toString()
         require(prompt.toByteArray().size <= 80000) { "所选文献片段过长，请缩小范围。" }
+        val revision = (input["revision"] as? JsonPrimitive)?.intOrNull?.coerceAtLeast(0) ?: 0
         val systemPrompt = if (isRepair) REPAIR_SYSTEM else SYSTEM
-        val job = StudyModeJsonHelpers.sha256Hex("$scope:$device:$systemPrompt:$prompt")
+        val job = StudyModeJsonHelpers.sha256Hex("$scope:$device:$revision:$systemPrompt:$prompt")
         val client = bridge.forBatchJob("literature-quiz", job)
         return withContext(Dispatchers.IO) {
             try {
                 when (val result = client.chat(ChatRequest(
                     task = "literature_quiz", model = BridgeClient.HAIKU, system = systemPrompt, user = prompt,
-                    stream = false, background = true, maxTokens = 12000,
+                    stream = false, background = true, maxTokens = 16_000,
                     friendId = friend?.let(::friendId), friendDevice = device.takeIf { friend != null },
                 ))) {
                     is BridgeResult.Success -> {
@@ -50,7 +51,13 @@ class LiteratureQuizService(private val bridge: BridgeClient) {
                                 }
                             }
                     }
-                    is BridgeResult.Failure -> error("文献选择题批处理未完成，请稍后重试。")
+                    is BridgeResult.Failure -> {
+                        result.rejectIfFreeGrantExhausted()
+                        if ("batch_submit_ambiguous" in result.reason) {
+                            error("文献选择题提交状态未明，请稍后重试。")
+                        }
+                        error("文献选择题批处理未完成，请稍后重试。")
+                    }
                 }
             } catch (pending: BatchPending) {
                 buildJsonObject { put("pending", true); put("retryAfterMs", pending.retryAfterMillis) }

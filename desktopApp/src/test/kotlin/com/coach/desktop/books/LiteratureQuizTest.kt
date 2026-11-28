@@ -318,6 +318,70 @@ class LiteratureQuizTest {
         assertTrue(LiteraturePassages.extractCandidates(laidOut).any { "flowering plants" in it.anchor.quoteAnchor })
     }
 
+    @Test fun quizJobStatePersistsPendingAndFailureWithoutWritingCachedQuiz() {
+        val root = Files.createTempDirectory("coach-quiz-job-state-")
+        try {
+            val library = TextbookLibrary(root.resolve("library"))
+            val imported = (1..3).map { library.importBook(LiteratureGuideFixture.pdf(root, it)) }
+            val course = library.withCourseDatabase { db ->
+                CourseStore.createCourse(db, "批处理状态", CourseExamProfile(), imported.map { it.id }).first
+            }
+            val input = LiteratureInput(imported.map { library.literatureBook(it.id) }, questions)
+            val digest = LiteratureGuideStore.digest(input.request())
+            assertEquals(null, LiteratureQuiz.request(input, revision = 0).json["revision"])
+            assertEquals(2, LiteratureQuiz.request(input, revision = 2).json["revision"]?.jsonPrimitive?.int)
+
+            library.withCourseDatabase { db ->
+                LiteratureQuizStore.saveJobState(
+                    db, course, digest,
+                    status = LiteratureQuizStore.STATUS_PENDING,
+                    revision = 1,
+                    notice = "选择题正在批处理。",
+                )
+                assertNull(LiteratureQuizStore.cached(db, course, digest))
+                val pending = assertNotNull(LiteratureQuizStore.jobState(db, course, digest))
+                assertEquals(LiteratureQuizStore.STATUS_PENDING, pending.status)
+                assertEquals(1, pending.revision)
+
+                LiteratureQuizStore.saveJobState(
+                    db, course, digest,
+                    status = LiteratureQuizStore.STATUS_INCOMPLETE,
+                    revision = 1,
+                    notice = "",
+                    gaps = listOf("思考题 5：只有 1 道，还缺 1 道", "这套选择题没有保存。"),
+                )
+                val incomplete = assertNotNull(LiteratureQuizStore.jobState(db, course, digest))
+                assertEquals(LiteratureQuizStore.STATUS_INCOMPLETE, incomplete.status)
+                assertEquals(2, incomplete.gaps.size)
+                assertNull(LiteratureQuizStore.cached(db, course, digest))
+
+                LiteratureQuizStore.dropDigests(db, listOf(digest))
+                assertNull(LiteratureQuizStore.jobState(db, course, digest))
+            }
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun ocrVerificationHandlesMathSymbolsAndCropConfirmedQuotesWhileRejectingFabricated() {
+        // Unicode math italics (U+1D400..U+1D7FF) and minus sign (U+2212) normalize cleanly to ASCII.
+        val mathQuote = "First, each question q\uD835\uDC56 in \uD835\uDC44\uD835\uDC3A has score \u22120.15 across samples."
+        val ocrPlain = "First, each question qi in QG has score -0.15 across samples."
+        assertTrue(LiteratureTextNorm.bestContiguousSimilarity(mathQuote, ocrPlain) >= LiteratureTextNorm.OCR_SIMILARITY_THRESHOLD)
+
+        // Genuine sentence scoring ~0.9673 due to a boxed citation or Greek symbol passes when crop OCR confirms it.
+        val genuine = "The average difficulty of the generated exam items was compared using \u03B2\u0304AI \u2212 0.14 across all three cohorts in the field study."
+        val noisyFull = "The average difficulty of the generated exam items was compared using Bar - 0.14 across all three cohorts in the field study."
+        val sim = LiteratureTextNorm.bestContiguousSimilarity(genuine, noisyFull)
+        assertTrue(sim in 0.94..0.98, "Expected similarity in [0.94, 0.98), got $sim")
+        assertFalse(LiteratureTextNorm.verifyOcrQuote(genuine, noisyFull, cropOcr = null).passed)
+        assertTrue(LiteratureTextNorm.verifyOcrQuote(genuine, noisyFull, cropOcr = noisyFull).passed)
+
+        // Fabricated or interleaved quote must still fail even if a crop string is supplied.
+        val fabricated = "The average difficulty of unrelated archive specimens moved across facing margin columns in the study."
+        assertFalse(LiteratureTextNorm.verifyOcrQuote(fabricated, noisyFull, cropOcr = noisyFull).passed)
+    }
+
     private fun handInput(): LiteratureInput = LiteratureInput(
         listOf(
             regionBook("paper-a", listOf("Plot one contained flowering plants during the survey.")),

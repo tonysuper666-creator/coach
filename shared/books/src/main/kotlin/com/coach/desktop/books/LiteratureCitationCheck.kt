@@ -30,14 +30,14 @@ internal object LiteratureCitationCheck {
         } catch (e: Exception) {
             return null to "ocr_unavailable"
         }
-        var similarity = LiteratureTextNorm.bestContiguousSimilarity(anchor.quoteAnchor, ocrText)
-        if (similarity < LiteratureTextNorm.OCR_SIMILARITY_THRESHOLD) {
-            val crop = runCatching { ocr.ocrQuoteCropText(excerpt.book, anchor.pdfPage, anchor.quoteAnchor) }.getOrNull()
-            if (!crop.isNullOrBlank()) {
-                similarity = maxOf(similarity, LiteratureTextNorm.bestContiguousSimilarity(anchor.quoteAnchor, crop))
-            }
+        val initialSim = LiteratureTextNorm.bestContiguousSimilarity(anchor.quoteAnchor, ocrText)
+        val crop = if (initialSim < LiteratureTextNorm.OCR_SIMILARITY_THRESHOLD) {
+            runCatching { ocr.ocrQuoteCropText(excerpt.book, anchor.pdfPage, anchor.quoteAnchor) }.getOrNull()
+        } else {
+            null
         }
-        return if (similarity >= LiteratureTextNorm.OCR_SIMILARITY_THRESHOLD) {
+        val verdict = LiteratureTextNorm.verifyOcrQuote(anchor.quoteAnchor, ocrText, crop)
+        return if (verdict.passed) {
             excerpt to "ok"
         } else {
             null to "ocr_similarity_low"

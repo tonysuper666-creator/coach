@@ -1043,4 +1043,55 @@ class LiteratureGuideTest {
         assertEquals(mapOf("answer:0" to "leaked_ref", "answer:1" to "fallback_unanswerable"),
             checked.failures.associate { it.itemKey to it.rule })
     }
+
+    @Test fun twoColumnCropLocatorFindsMultiLineLeftColumnQuoteAndSecondOcrRepairBumpsRevision() {
+        val root = Files.createTempDirectory("coach-guide-2col-crop-")
+        try {
+            val pdfPath = root.resolve("two-column.pdf")
+            org.apache.pdfbox.pdmodel.PDDocument().use { pdf ->
+                val p1 = org.apache.pdfbox.pdmodel.PDPage()
+                pdf.addPage(p1)
+                val font = org.apache.pdfbox.pdmodel.font.PDType1Font(
+                    org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName.HELVETICA,
+                )
+                org.apache.pdfbox.pdmodel.PDPageContentStream(pdf, p1).use { stream ->
+                    fun line(x: Float, y: Float, text: String) {
+                        stream.beginText()
+                        stream.setFont(font, 10f)
+                        stream.newLineAtOffset(x, y)
+                        stream.showText(text)
+                        stream.endText()
+                    }
+                    // Left column multi-line sentence + right column text on the exact same baselines.
+                    line(45f, 700f, "Evaluating difficulty levels requires careful")
+                    line(325f, 700f, "Right column paragraph starts here with")
+                    line(45f, 686f, "human ratings across multiple cohorts in")
+                    line(325f, 686f, "completely separate sentences and terms")
+                    line(45f, 672f, "the classroom field study.")
+                    line(325f, 672f, "that must never interleave with left text.")
+                    line(45f, 650f, "Additional baseline rows confirm the two")
+                    line(325f, 650f, "Additional right column rows confirm the")
+                    line(45f, 636f, "column vertical gutter geometry cleanly.")
+                    line(325f, 636f, "same two column vertical gutter layout.")
+                }
+                pdf.save(pdfPath.toFile())
+            }
+            val leftQuote = "Evaluating difficulty levels requires careful human ratings across multiple cohorts in the classroom field study."
+            val interleaved = "Evaluating difficulty levels requires careful Right column paragraph starts here with"
+            BookPdfLoader.read(pdfPath.toFile()) { pdf ->
+                val rect = LiteraturePdfLayout.locateQuoteCropRect(pdf, 1, leftQuote)
+                assertNotNull(rect, "Expected two-column crop locator to find multi-line left-column quote")
+                assertTrue(rect.right < 0.55f, "Crop rect must stay inside left column, got $rect")
+                assertNull(LiteraturePdfLayout.locateQuoteCropRect(pdf, 1, interleaved))
+            }
+
+            // Second OCR repair pass gets revision=2 so bridge batch key is distinct from pass 1 repair.
+            val badOcr = LiteratureOcrVerifier { _, _ -> "Completely different unrelated scanned margin text." }
+            val pass1 = input.verify(body, badOcr)
+            val repair2 = input.buildRepair(pass1, repairPass = 2)
+            assertEquals(2, repair2.request()["revision"]?.jsonPrimitive?.int)
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
 }

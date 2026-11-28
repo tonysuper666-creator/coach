@@ -483,6 +483,104 @@ class CourseLiveWindowTest {
     fun literatureGuideFromThreePdfsDark() = verifyLiteratureGuide(PaperColor.DARK)
 
     @Test
+    fun literatureGuidePickerListsFiveTxtAndOneEpubAndGeneratesFromTxt() {
+        assumeTrue(!GraphicsEnvironment.isHeadless())
+        val root = Files.createTempDirectory("coach-guide-txt-window-")
+        val library = TextbookLibrary(root.resolve("library"), lazyPdfExtras = false)
+        val txtQuotes = listOf(
+            "子曰學而時習之不亦說乎有朋自遠方來不亦樂乎。",
+            "道可道非常道名可名非常名無名天地之始。",
+            "北冥有魚其名為鯤鯤之大不知其幾千里也。",
+            "赫胥黎氏此書本以救斯賓塞任天為治之末流。",
+            "大哉乾元萬物資始乃統天雲行雨施品物流形。",
+        )
+        val txtBooks = (1..5).map { idx ->
+            val p = root.resolve("classic-$idx.txt")
+            Files.writeString(p, "# 古籍样书$idx\n\n## 第一篇\n\n${txtQuotes[idx - 1]}\n\n先賢嘗言修身察物之道，必求其本源而踐履之。\n")
+            library.importBook(p)
+        }
+        val epubPath = root.resolve("shiji-sample.epub")
+        val containerXml = """<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="epub/package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"""
+        val opf = """<?xml version="1.0" encoding="utf-8"?>
+            <package xmlns="http://www.idpf.org/opf" unique-identifier="uid" version="3.0">
+                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>史記樣本</dc:title><dc:identifier id="uid">shiji-1</dc:identifier></metadata>
+                <manifest><item id="ch1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+                <spine><itemref idref="ch1"/></spine>
+            </package>""".trimIndent()
+        val ch1 = """<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><h2>五帝本紀</h2><p>黃帝者少典之子姓公孫名曰軒轅生而神靈。</p></body></html>"""
+        java.util.zip.ZipOutputStream(Files.newOutputStream(epubPath)).use { z ->
+            fun put(name: String, content: String) {
+                z.putNextEntry(java.util.zip.ZipEntry(name))
+                z.write(content.toByteArray())
+                z.closeEntry()
+            }
+            put("META-INF/container.xml", containerXml)
+            put("epub/package.opf", opf)
+            put("epub/text/ch1.xhtml", ch1)
+        }
+        val epubBook = library.importBook(epubPath)
+        val allBooks = txtBooks + epubBook
+        val course = library.withCourseDatabase { db ->
+            CourseStore.createCourse(db, "中文六书", CourseExamProfile(), allBooks.map { it.id }).first
+        }
+        val controller = TextbookController(library)
+        ReadingSettings(library.directory).chooseAiExplain(true)
+        val bridge = LiteratureGuideFixture.Bridge()
+        val explainer = object : BookExplainer(library = library) {
+            override suspend fun load() { loaded = true }
+            override suspend fun courseTopicPack(input: JsonObject) =
+                CourseServerCallResult(bridge.service.generate(input, "local", "synthetic", "desktop"), null)
+        }
+        val window = edt { ComposeWindow().apply {
+            title = "Coach · 中文六书导读选择器"
+            setSize(1080, 820)
+            setContent { WindowsTextbookHost(controller, bookExplainer = explainer) { null } }
+            isVisible = true
+        } }
+        try {
+            waitFor("library loaded", window) { controller.state.value.catalog.size == allBooks.size }
+            runBlocking { controller.openCourse(course) }
+            click(window, "course-literature-guide")
+            waitFor("all 6 books listed in picker", window) {
+                allBooks.all { b -> node(window, "guide-material-${b.id}") != null }
+            }
+            fun editAction(n: SemanticsNode): ((AnnotatedString) -> Boolean)? =
+                n.config.getOrNull(SemanticsActions.SetText)?.action ?: n.children.firstNotNullOfOrNull(::editAction)
+            waitFor("picker ready", window) {
+                edt { node(window, "guide-questions")?.let(::editAction) != null }
+            }
+            for (txtBook in txtBooks.take(3)) {
+                click(window, "guide-material-${txtBook.id}")
+                waitFor("selected ${txtBook.title}", window) {
+                    node(window, "guide-meta-title-${txtBook.id}") != null
+                }
+            }
+            edt {
+                assertTrue(editAction(node(window, "guide-questions")!!)!!.invoke(AnnotatedString("这几篇古籍如何论述学习与修养？")))
+            }
+            waitFor("generate enabled", window) {
+                node(window, "guide-generate")?.config?.contains(SemanticsProperties.Disabled) == false
+            }
+            click(window, "guide-generate")
+            waitFor("one-page guide rendered from TXT", window) { node(window, "guide-one-page") != null }
+            val renderedTexts = edt {
+                nodes(window).flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }
+            }
+            assertTrue("Expected plain page label without PDF prefix for TXT", renderedTexts.any { "第 2 页" in it })
+            assertTrue("TXT source must not show PDF prefix", renderedTexts.none { "PDF 第" in it })
+            click(window, "guide-source-2")
+            waitFor("jumped to TXT reader page 2", window) {
+                val st = controller.state.value
+                st.screen == BookScreen.READER && st.page == 2 && st.book?.format == "txt"
+            }
+        } finally {
+            bridge.close()
+            edt { window.dispose() }
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun literatureGuideFailedRepairReportsFailuresAndDoesNotPersist() {
         assumeTrue(!GraphicsEnvironment.isHeadless())
         val root = Files.createTempDirectory("coach-guide-window-fail-")

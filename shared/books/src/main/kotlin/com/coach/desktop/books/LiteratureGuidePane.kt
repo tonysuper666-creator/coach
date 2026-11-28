@@ -2,12 +2,14 @@ package com.coach.desktop.books
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.coach.ui.v7.PaperButton
 import com.coach.ui.v7.PrimaryButton
@@ -30,7 +32,7 @@ internal fun LiteratureGuidePane(
     onOpenLiteratureFollow: (() -> Unit)? = null,
     onSource: (GuideExcerpt) -> Unit,
 ) {
-    val materials = detail.materials.filter { it.format.equals("pdf", true) || it.format.equals("epub", true) }
+    val materials = detail.materials.filter { LiteraturePassages.supportsMaterialFormat(it.format) }
     val scope = rememberCoroutineScope()
     var selected by remember(detail.courseId) { mutableStateOf(materials.takeIf { it.size in 3..5 }?.map { it.bookId }.orEmpty()) }
     val paperMetas = remember(detail.courseId) { mutableStateMapOf<String, LiteraturePaperMeta>() }
@@ -146,14 +148,7 @@ internal fun LiteratureGuidePane(
             }
             explainer.load()
             val paired = explainer.identity
-            val ocr = CachingOcrVerifier(object : LiteratureOcrVerifier {
-                override fun ocrPageText(book: Textbook, pdfPage: Int): String =
-                    if (book.format == "epub") book.page(pdfPage)?.text.orEmpty()
-                    else library.ocrPdfPageForGuide(book.id, pdfPage)
-                override fun ocrQuoteCropText(book: Textbook, pdfPage: Int, quote: String): String? =
-                    if (book.format == "epub") null
-                    else library.ocrPdfQuoteCropForGuide(book.id, pdfPage, quote)
-            })
+            val ocr = guideOcrVerifier(library)
 
             suspend fun persistPending(revision: Int, pendingNotice: String) {
                 withContext(Dispatchers.IO) {
@@ -169,7 +164,6 @@ internal fun LiteratureGuidePane(
                     }
                 }
             }
-
             suspend fun poll(submission: JsonObject): JsonObject {
                 var sawPending = resumePending
                 var transientErrors = 0
@@ -361,15 +355,7 @@ internal fun LiteratureGuidePane(
                 library.withCourseDatabase { LiteratureGuideStore.saveSelection(it, detail.courseId, key, input) }
             }
 
-            val ocr = CachingOcrVerifier(object : LiteratureOcrVerifier {
-                // EPUB 是文字版，不需要 OCR：用已清洗的页文本核对引文。
-                override fun ocrPageText(book: Textbook, pdfPage: Int): String =
-                    if (book.format == "epub") book.page(pdfPage)?.text.orEmpty()
-                    else library.ocrPdfPageForGuide(book.id, pdfPage)
-                override fun ocrQuoteCropText(book: Textbook, pdfPage: Int, quote: String): String? =
-                    if (book.format == "epub") null
-                    else library.ocrPdfQuoteCropForGuide(book.id, pdfPage, quote)
-            })
+            val ocr = guideOcrVerifier(library)
             val passes = mutableListOf<GuidePassDiagnostic>()
 
             val firstReq = input.request()
@@ -543,7 +529,7 @@ internal fun LiteratureGuidePane(
             val current = guide
             if (current == null) {
                 Text("本周文献一页纸", style = MaterialTheme.typography.headlineSmall)
-                Text("选 3–5 份 PDF 或 EPUB，核对作者、年份与标题后生成。只将选中文献的片段和思考题发送给学习服务。")
+                Text("选 3–5 份 PDF、EPUB 或 TXT，核对作者、年份与标题后生成。只将选中文献的片段和思考题发送给学习服务。")
                 materials.forEach { m ->
                     val checked = m.bookId in selected
                     val meta = paperMetas[m.bookId] ?: LiteraturePaperMeta(
@@ -551,13 +537,24 @@ internal fun LiteratureGuidePane(
                         LiteratureTextNorm.decodeHtmlEntities(m.title),
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        val canToggle = !busy && (checked || selected.size < 5)
+                        Row(
+                            modifier = Modifier
+                                .testTag("guide-material-${m.bookId}")
+                                .toggleable(
+                                    value = checked,
+                                    enabled = canToggle,
+                                    role = Role.Checkbox,
+                                    onValueChange = { add ->
+                                        selected = if (add) selected + m.bookId else selected - m.bookId
+                                    },
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Checkbox(
                                 checked = checked,
-                                onCheckedChange = { add ->
-                                    selected = if (add) selected + m.bookId else selected - m.bookId
-                                },
-                                enabled = !busy && (checked || selected.size < 5),
+                                onCheckedChange = null,
+                                enabled = canToggle,
                             )
                             Text(meta.title.ifBlank { m.title }, style = MaterialTheme.typography.bodyMedium)
                         }
@@ -615,7 +612,7 @@ internal fun LiteratureGuidePane(
                     Text("生成或打开一页纸")
                 }
                 if (prompts.size > 7) Text("一次最多放 7 个思考题。")
-                if (materials.size < 3) Text("请先回课程页补充 PDF 或 EPUB 材料。")
+                if (materials.size < 3) Text("请先回课程页补充 PDF、EPUB 或 TXT 材料。")
                 if (notice.isNotEmpty()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -691,7 +688,7 @@ internal fun LiteratureGuidePane(
                                         onClick = { onSource(src) },
                                         modifier = Modifier.testTag("guide-answer-source-${src.book.id}-${src.anchor.pdfPage}"),
                                     ) {
-                                        Text("${tag}${if (src.book.format == "epub") "" else "PDF "}第 ${src.anchor.pdfPage} 页", style = MaterialTheme.typography.labelSmall)
+                                        Text("${tag}${guidePageLabel(src.book, src.anchor.pdfPage)}", style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
                             }
@@ -734,14 +731,29 @@ private const val QUIZ_EXPLAIN_DISABLED = "伴读讲解与提问已关闭，开�
 
 private class GuideExplainDisabledException(message: String) : IllegalStateException(message)
 
+internal fun guidePageLabel(book: Textbook, page: Int): String =
+    if (book.format.equals("pdf", ignoreCase = true)) "PDF 第 $page 页" else "第 $page 页"
+
+private fun guideOcrVerifier(library: TextbookLibrary): LiteratureOcrVerifier =
+    CachingOcrVerifier(object : LiteratureOcrVerifier {
+        // EPUB / TXT / MD 是文字版，不需要 OCR：用已清洗的页文本核对引文。
+        override fun ocrPageText(book: Textbook, pdfPage: Int): String =
+            if (!book.format.equals("pdf", ignoreCase = true)) book.page(pdfPage)?.text.orEmpty()
+            else library.ocrPdfPageForGuide(book.id, pdfPage)
+
+        override fun ocrQuoteCropText(book: Textbook, pdfPage: Int, quote: String): String? =
+            if (!book.format.equals("pdf", ignoreCase = true)) null
+            else library.ocrPdfQuoteCropForGuide(book.id, pdfPage, quote)
+    })
+
 @Composable
 private fun GuideSource(source: GuideExcerpt, showQuote: Boolean, onSource: (GuideExcerpt) -> Unit) {
     V7TextButton(
         onClick = { onSource(source) },
         modifier = Modifier.testTag("guide-source-${source.anchor.pdfPage}"),
     ) {
-        val label = if (showQuote) "${if (source.book.format == "epub") "" else "PDF "}第 ${source.anchor.pdfPage} 页　“${source.anchor.quoteAnchor}”"
-        else "${if (source.book.format == "epub") "" else "PDF "}第 ${source.anchor.pdfPage} 页"
+        val pageLabel = guidePageLabel(source.book, source.anchor.pdfPage)
+        val label = if (showQuote) "$pageLabel　“${source.anchor.quoteAnchor}”" else pageLabel
         Text(label, style = MaterialTheme.typography.bodySmall)
     }
 }

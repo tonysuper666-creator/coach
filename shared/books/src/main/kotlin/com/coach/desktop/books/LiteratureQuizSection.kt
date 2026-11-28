@@ -95,12 +95,7 @@ internal fun LiteratureQuizSection(
                             V7TextButton(
                                 onClick = { onSource(source) },
                                 modifier = Modifier.testTag(if (sourceIndex == 0) "quiz-source-$index" else "quiz-source-$index-$sourceIndex"),
-                            ) {
-                                Text(
-                                    "${if (source.book.format == "epub") "" else "PDF "}第 ${source.anchor.pdfPage} 页",
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
-                            }
+                            ) { Text(guidePageLabel(source.book, source.anchor.pdfPage), style = MaterialTheme.typography.labelSmall) }
                         }
                     }
                 }

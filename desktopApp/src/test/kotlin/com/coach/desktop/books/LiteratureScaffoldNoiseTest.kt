@@ -253,6 +253,67 @@ class LiteratureScaffoldNoiseTest {
             dir.toFile().deleteRecursively()
         }
     }
+
+    @Test fun txtAndEpubSixBooksAreIncludedInGuideAndStationFollow() {
+        val dir = Files.createTempDirectory("coach-six-books-guide-")
+        val bridge = LiteratureGuideFixture.Bridge()
+        try {
+            val library = TextbookLibrary(dir.resolve("library"))
+            val txtQuotes = listOf(
+                "子曰學而時習之不亦說乎有朋自遠方來不亦樂乎。",
+                "道可道非常道名可名非常名無名天地之始。",
+                "北冥有魚其名為鯤鯤之大不知其幾千里也。",
+                "赫胥黎氏此書本以救斯賓塞任天為治之末流。",
+                "大哉乾元萬物資始乃統天雲行雨施品物流形。",
+            )
+            val txtBooks = (1..5).map { idx ->
+                val txtPath = dir.resolve("classic-$idx.txt")
+                Files.writeString(
+                    txtPath,
+                    "# 古籍样书$idx\n\n## 第一篇\n\n${txtQuotes[idx - 1]}\n\n先賢嘗言修身察物之道，必求其本源而踐履之。\n",
+                )
+                library.importBook(txtPath)
+            }
+            val epubPath = dir.resolve("shiji-sample.epub")
+            val containerXml = """<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="epub/package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"""
+            val opf = """<?xml version="1.0" encoding="utf-8"?>
+                <package xmlns="http://www.idpf.org/opf" unique-identifier="uid" version="3.0">
+                    <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>史記樣本</dc:title><dc:identifier id="uid">shiji-1</dc:identifier></metadata>
+                    <manifest><item id="ch1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+                    <spine><itemref idref="ch1"/></spine>
+                </package>""".trimIndent()
+            val ch1 = """<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><h2>五帝本紀</h2><p>黃帝者少典之子姓公孫名曰軒轅生而神靈。</p></body></html>"""
+            java.util.zip.ZipOutputStream(Files.newOutputStream(epubPath)).use { z ->
+                fun put(name: String, content: String) {
+                    z.putNextEntry(java.util.zip.ZipEntry(name))
+                    z.write(content.toByteArray())
+                    z.closeEntry()
+                }
+                put("META-INF/container.xml", containerXml)
+                put("epub/package.opf", opf)
+                put("epub/text/ch1.xhtml", ch1)
+            }
+            val epubBook = library.importBook(epubPath)
+            val allBooks = txtBooks + epubBook
+            val courseId = library.withCourseDatabase { db ->
+                CourseStore.createCourse(db, "中文六书", materialBookIds = allBooks.map { it.id }).first
+            }
+            val detail = library.withCourseDatabase { db -> CourseStore.loadCourseDetail(db, courseId, library.clock) }
+            assertEquals(6, detail.materials.count { LiteraturePassages.supportsMaterialFormat(it.format) })
+            assertEquals(6, LiteratureStationFollow.materialBookIds(detail).size)
+            assertTrue(LiteratureStationFollow.load(library, listOf(txtBooks.first().id)).isNotEmpty())
+
+            val litTxts = txtBooks.take(3).map { library.literatureBook(it.id) }
+            val input = LiteratureInput(litTxts, listOf("这几篇古籍如何论述学习与修养？"))
+            val reply = LiteratureGuideFixture.reply(input.request())
+            val ocr = CachingOcrVerifier { book, page -> book.page(page)?.text.orEmpty() }
+            val guide = input.verify(reply, ocr).toComplete(litTxts, input.questions)
+            assertTrue(guide != null && guide.papers.size == 3)
+        } finally {
+            bridge.close()
+            dir.toFile().deleteRecursively()
+        }
+    }
 }
 
 private fun page(number: Int, text: String) = BookPage(number, text, guideRegions = listOf(GuideRegion(text)))

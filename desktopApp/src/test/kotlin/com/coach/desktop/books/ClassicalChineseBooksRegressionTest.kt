@@ -367,6 +367,102 @@ class ClassicalChineseBooksRegressionTest {
         }
     }
 
+    @Test
+    fun localPublicCorpusChineseBooksStripWikisourceAndSupportGuideWhenPresent() {
+        val homeDir = System.getenv("HOME")?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home")
+        val corpusRoot = java.nio.file.Path.of(homeDir, "Coach/materials/public-corpus/chinese")
+        org.junit.Assume.assumeTrue("local chinese public corpus not present", Files.isDirectory(corpusRoot))
+        val libRoot = Files.createTempDirectory("coach-chinese-corpus-guide-")
+        try {
+            val lib = TextbookLibrary(libRoot.resolve("lib"))
+            val txtCorpusBooks = listOf(
+                lib.importBook(corpusRoot.resolve("lunyu/lunyu.txt")),
+                lib.importBook(corpusRoot.resolve("daodejing-wangbi/daodejing-wangbi.txt")),
+                lib.importBook(corpusRoot.resolve("zhuangzi-selected/zhuangzi-selected.txt")),
+                lib.importBook(corpusRoot.resolve("tianyanlun/tianyanlun.txt")),
+                lib.importBook(corpusRoot.resolve("zhouyi/zhouyi.txt")),
+            )
+            val shijiEpub = lib.importBook(corpusRoot.resolve("shiji/shiji.epub"))
+            for (txtBook in txtCorpusBooks) {
+                assertTrue(
+                    txtBook.pages.none { "zh.wikisource.org" in it.text.lowercase() },
+                    "重新导入后的正文不得残留 wikisource 来源网址: ${txtBook.title}",
+                )
+            }
+            val lunyu = txtCorpusBooks.first()
+            val lunyuPlan = planBookChapters(lunyu.pages, tocNodes = lunyu.tocNodes, bodyStart = lunyu.bodyStart)
+            val glued = lunyuPlan.chapters.firstOrNull { ch ->
+                val raw = lunyuPlan.source.substring(ch.start, ch.end)
+                raw.contains(Regex("""(?<!^)(?<!\n)(?<!#)#{1,6}\s+校勘記"""))
+            }
+            assertFalse(
+                glued != null,
+                "校勘記 Markdown 标题不得粘连在前一段正文末尾: title=${glued?.title} start=${glued?.start} end=${glued?.end}",
+            )
+            val sixBookIds = txtCorpusBooks.map { it.id } + shijiEpub.id
+            val courseId = lib.withCourseDatabase { db ->
+                CourseStore.createCourse(db, "中文六书测试", materialBookIds = sixBookIds).first
+            }
+            val detail = lib.withCourseDatabase { db -> CourseStore.loadCourseDetail(db, courseId, lib.clock) }
+            val guideMaterials = detail.materials.filter { LiteraturePassages.supportsMaterialFormat(it.format) }
+            assertEquals(6, guideMaterials.size, "中文 5 TXT + 1 EPUB 应全部出现在导读选择器")
+            assertEquals(6, LiteratureStationFollow.materialBookIds(detail).size)
+            for (txtBook in txtCorpusBooks) {
+                val lit = lib.literatureBook(txtBook.id)
+                val candidates = LiteraturePassages.extractCandidates(lit)
+                assertTrue(candidates.isNotEmpty(), "TXT 古籍应能提取有效导读候选句: ${txtBook.title}")
+                assertTrue(candidates.none { "wikisource" in it.anchor.quoteAnchor.lowercase() })
+            }
+        } finally {
+            libRoot.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun txtImportStripsWikisourceAttributionLinesAndPreservesCollationBoundary() {
+        val raw = buildString {
+            append("# 古典對話錄\n\n")
+            append("来源：维基文库 https://zh.wikisource.org/wiki/%E8%AB%96%E8%AA%9E（主页面修订 10602746）\n\n")
+            append("## 學而第一\n")
+            append("〔出处：https://zh.wikisource.org/wiki/%E8%AB%96%E8%AA%9E/%E5%AD%B8%E8%80%8C%E7%AC%AC%E4%B8%80  修订 12807585〕\n\n")
+            append("一之一\n\n")
+            append("師曰：「問學之道，日省其身而踐行不輟，亦足悅乎。」\n\n")
+            append("#### 校勘記\n\n")
+            append("[一] 「踐行」別本或作「篤行」，載於古注。\n\n")
+            append("## 爲政第二\n")
+            append("〔出处：https://zh.wikisource.org/wiki/%E8%AB%96%E8%AA%9E/%E7%88%B2%E6%94%BF%E7%AC%AC%E4%BA%8C  修订 12969979〕\n\n")
+            append("二之一\n\n")
+            append("為政以德，譬如北辰居其所而眾星共之。\n")
+        }
+        val dir = Files.createTempDirectory("coach-wikisource-clean-")
+        try {
+            val file = dir.resolve("lunyu-sample.txt")
+            Files.writeString(file, raw, StandardCharsets.UTF_8)
+            val lib = TextbookLibrary(dir.resolve("lib"))
+            val imported = lib.importBook(file)
+            assertTrue(imported.pages.none { "wikisource.org" in it.text.lowercase() }, "导入正文应清洗 Wikisource 来源行")
+            assertTrue(imported.pages.none { "来源：维基文库" in it.text || "〔出处：" in it.text })
+            assertEquals(2, imported.tocNodes.count { it.kind == TocNodeKind.CHAPTER })
+            assertTrue(imported.tocNodes.any { it.kind == TocNodeKind.SUBSECTION && "校勘記" in it.title })
+
+            val plan = planBookChapters(imported.pages, tocNodes = imported.tocNodes, bodyStart = imported.bodyStart)
+            assertFalse(
+                plan.chapters.any { ch ->
+                    plan.source.substring(ch.start, ch.end).contains(Regex("""(?<!^)(?<!\n)(?<!#)#{1,6}\s+校勘記"""))
+                },
+                "校勘記前必须保留章边界或换行，不能与正文粘连",
+            )
+            assertTrue(plan.chapters.any { it.title == "校勘記" })
+
+            val lit = lib.literatureBook(imported.id)
+            val candidates = LiteraturePassages.extractCandidates(lit).map { it.anchor.quoteAnchor }
+            assertTrue(candidates.any { "問學之道" in it })
+            assertTrue(candidates.none { "別本或作" in it }, "校勘記条目不得混入导读候选句: $candidates")
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
     private fun writeZip(path: java.nio.file.Path, entries: Map<String, ByteArray>) {
         val out = ByteArrayOutputStream()
         ZipOutputStream(out).use { zos ->

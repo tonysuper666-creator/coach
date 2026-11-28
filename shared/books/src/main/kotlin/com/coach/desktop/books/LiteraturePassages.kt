@@ -74,6 +74,12 @@ internal object LiteraturePassages {
         Regex("(?i)如何|怎样|证据|依据|how|evidence") to Regex("(?i)通过|说明|表明|evidence|by means of|demonstrat|showed"),
     )
 
+    private val supportedMaterialFormats = setOf("pdf", "epub", "txt", "md")
+    private val markdownHeadingStart = Regex("""^#{1,6}\s+\S""")
+
+    fun supportsMaterialFormat(format: String): Boolean =
+        format.lowercase() in supportedMaterialFormats
+
     fun hasLeakedRef(text: String) = leakedRef.containsMatchIn(text)
     fun substantive(text: String) = text.isNotBlank() && !missing.containsMatchIn(text) && !hasLeakedRef(text)
 
@@ -510,6 +516,7 @@ internal object LiteraturePassages {
                     val isEdge = index < 3 || index >= regionLines.size - 3
                     val isHeading = (heading.matches(line) && !end.containsMatchIn(line)) ||
                         standaloneAbstract.matches(line) ||
+                        (markdownHeadingStart.containsMatchIn(line) && !end.containsMatchIn(line)) ||
                         (line.length in 4..70 && !end.containsMatchIn(line) &&
                             regionLines.getOrNull(index - 1).isNullOrBlank() && regionLines.getOrNull(index + 1).isNullOrBlank() &&
                             line.split(' ').all { it.firstOrNull()?.isUpperCase() == true || it in listOf("of", "the", "in", "and", "a", "to") })

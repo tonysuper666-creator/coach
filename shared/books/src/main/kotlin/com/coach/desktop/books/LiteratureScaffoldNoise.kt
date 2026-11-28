@@ -41,7 +41,7 @@ internal object LiteratureScaffoldNoise {
         """(?i)\berrata\b|\berratum\b|勘误|更正说明|correction to suggest|submit it through the link on your book page""",
     )
     private val skipSectionHeading = Regex(
-        """(?i)^(?:\d+(?:\.\d+)*\.?\s+|[IVX]+\.?\s+)?(?:acknowledg(?:e)?ments?|funding(?:\s+(?:statement|information|sources?))?|financial\s+support|grant\s+support|conflict(?:s)?\s+of\s+interest|competing\s+interests?|author\s+contributions?|ethics\s+(?:statement|approval)|declarations?|data\s+availability|code\s+availability|致谢|鸣谢|基金资助|资助说明|利益冲突)\s*[.:：]?$""",
+        """(?i)^(?:#{1,6}\s+)?(?:\d+(?:\.\d+)*\.?\s+|[IVX]+\.?\s+)?(?:acknowledg(?:e)?ments?|funding(?:\s+(?:statement|information|sources?))?|financial\s+support|grant\s+support|conflict(?:s)?\s+of\s+interest|competing\s+interests?|author\s+contributions?|ethics\s+(?:statement|approval)|declarations?|data\s+availability|code\s+availability|致谢|鸣谢|基金资助|资助说明|利益冲突|校勘記|校勘记)\s*[.:：]?$""",
     )
     private val inlineSkipSectionStart = Regex(
         """(?i)^(?:acknowledg(?:e)?ments?|funding|grant\s+support|致谢|鸣谢)\s*[:：.—–-]?\s+(?:we(?:'d|\s+would)?\b|the\s+authors?\b|this\s+(?:work|study|research|paper|project)\b|our\s+(?:work|research|study)\b|本)""",

@@ -33,7 +33,7 @@ internal object LiteratureStationFollow {
 
     fun materialBookIds(detail: CourseDetailSnapshot): List<String> =
         detail.materials
-            .filter { it.format.equals("pdf", ignoreCase = true) || it.format.equals("epub", ignoreCase = true) }
+            .filter { LiteraturePassages.supportsMaterialFormat(it.format) }
             .map { it.bookId }
 
     fun load(library: TextbookLibrary, bookIds: List<String>): List<LiteratureStation> =

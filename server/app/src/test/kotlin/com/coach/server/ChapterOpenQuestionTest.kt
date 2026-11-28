@@ -153,6 +153,7 @@ class ChapterOpenQuestionTest {
             override suspend fun generateSection(
                 systemPrompt: String, userPrompt: String, task: String, batchKey: String, maxTokens: Int,
             ): BatchTransportReply {
+                assertTrue(StudyModePromptBuilder.langInstruction(ServerExplainLang.ZH) in userPrompt)
                 assertTrue("[3] $repeated" in userPrompt)
                 return reply("""{"stem":"Explain the signals.","points":[
                     {"id":"P1","claim":"Gauge the water level","sentenceId":1},
@@ -160,7 +161,7 @@ class ChapterOpenQuestionTest {
                     {"id":"P3","claim":"Listen after the light shifts","sentenceId":3}]}""")
             }
         }
-        val points = PracticeGradeAndDiagnoseService(transport).generateChapterOpen("book", "chapter", listOf(block)).points
+        val points = PracticeGradeAndDiagnoseService(transport).generateChapterOpen("book", "chapter", listOf(block), language = ServerExplainLang.ZH).points
         assertEquals(3, points.size)
         assertEquals(block.startUtf16 + text.lastIndexOf(repeated), points.last().startUtf16)
         points.forEach { point ->

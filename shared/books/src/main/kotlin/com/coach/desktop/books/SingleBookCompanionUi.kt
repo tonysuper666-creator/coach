@@ -1003,6 +1003,7 @@ internal fun SingleBookCompanionPanel(
                 }
                 if (!originalOnly) key(book.id, chapterGroup.chapterId) {
                     ChapterOpenQuestionCard(
+                        language = studyPreference.explainLang,
                         bookId = book.id,
                         chapterId = chapterGroup.chapterId,
                         chapterTitle = chapterGroup.chapterTitle,

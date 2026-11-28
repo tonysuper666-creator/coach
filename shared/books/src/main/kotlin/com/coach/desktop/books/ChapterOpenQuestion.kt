@@ -3,6 +3,8 @@ package com.coach.desktop.books
 import com.coach.domain.grade.ChapterOpenGate
 import com.coach.domain.grade.ChapterOpenHistory
 import com.coach.domain.grade.ChapterOpenJudgement
+import java.text.BreakIterator
+import java.util.Locale
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -25,10 +27,52 @@ internal data class ChapterOpenPoint(
     val endUtf16: Int,
 )
 
+// The grader may cite a different part of the sentence than the generation-time prefix.
+internal fun ChapterOpenPoint.rereadAnchor(
+    judgement: ChapterOpenJudgement,
+    pageText: (Int) -> String?,
+): BookCompanionAnchor? {
+    val graded = judgement.evidenceQuote.isNotBlank()
+    val target = if (graded) judgement.evidencePage else page
+    val text = pageText(target) ?: return null
+    val quote = if (graded) judgement.evidenceQuote else quoteAnchor
+    if (quote.isBlank()) return null
+    val sentences = BreakIterator.getSentenceInstance(Locale.ROOT).apply { setText(text) }
+    fun sentenceAt(start: Int, length: Int): IntRange {
+        var left = sentences.preceding(start + 1)
+        var right = sentences.following(start + length - 1)
+        while (left < start && text[left].isWhitespace()) left++
+        while (right > start + length && text[right - 1].isWhitespace()) right--
+        return left until right
+    }
+    val original = if (target == page && text.startsWith(quoteAnchor, startUtf16) && quoteAnchor.isNotEmpty()) {
+        sentenceAt(startUtf16, quoteAnchor.length)
+    } else null
+    val range = if (original != null && quote in text.substring(original)) {
+        original
+    } else {
+        val at = text.indexOf(quote)
+        if (at < 0 || text.indexOf(quote, at + 1) >= 0) return null
+        sentenceAt(at, quote.length)
+    }
+    return BookCompanionAnchor(
+        pdfPage = target,
+        blockId = if (original == range) blockId else "",
+        startUtf16 = range.first,
+        endUtf16 = range.last + 1,
+        quoteAnchor = text.substring(range),
+    )
+}
+
 internal data class ChapterOpenQuestion(
     val stem: String,
     val points: List<ChapterOpenPoint>,
-)
+) {
+    fun displayStem(language: ExplainLanguage): String =
+        if (language == ExplainLanguage.ZH && stem.none { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN }) {
+            "请用自己的话说说，这一章讲了哪些要点？这些要点之间有什么联系？"
+        } else stem
+}
 
 internal data class ChapterOpenAttempt(
     val n: Int,
@@ -121,6 +165,8 @@ internal object ChapterOpenJson {
                     verdict = item.s("verdict").ifBlank { "ZERO" },
                     reason = item.s("reason"),
                     missCause = item.s("missCause"),
+                    evidencePage = (item["evidencePage"] as? JsonPrimitive)?.intOrNull ?: 0,
+                    evidenceQuote = item.s("evidenceQuote"),
                 )
             }
             ChapterOpenAttempt(
@@ -143,6 +189,10 @@ internal object ChapterOpenJson {
                             put("verdict", item.verdict)
                             put("reason", item.reason)
                             put("missCause", item.missCause)
+                            if (item.evidenceQuote.isNotBlank()) {
+                                put("evidencePage", item.evidencePage)
+                                put("evidenceQuote", item.evidenceQuote)
+                            }
                         })
                     }
                 })
@@ -160,6 +210,7 @@ internal object ChapterOpenJson {
         bookId: String,
         chapterId: String,
         blocks: List<SourceBlock>,
+        language: ExplainLanguage = ExplainLanguage.BILINGUAL,
         pageText: (Int) -> String?,
     ): JsonObject {
         val prose = blocks.filter { !it.heading && it.text.isNotBlank() }
@@ -171,6 +222,7 @@ internal object ChapterOpenJson {
         return buildJsonObject {
             put("bookId", bookId)
             put("chapterId", chapterId)
+            put("explainLang", language.name)
             put("blocks", buildJsonArray {
                 chosen.forEach { block ->
                     val page = pageText(block.page) ?: return@forEach
@@ -241,11 +293,14 @@ internal object ChapterOpenJson {
 
     fun judgementsFrom(response: PracticeGradeDiagnoseResponse): List<ChapterOpenJudgement> =
         response.rubricItems.map { item ->
+            val verified = item.anchorVerified && item.pdfPage > 0 && item.quoteAnchor.isNotBlank()
             ChapterOpenJudgement(
                 id = item.cid,
                 verdict = item.verdict.ifBlank { "ZERO" },
                 reason = item.feedbackNoteZh,
                 missCause = item.missCause,
+                evidencePage = if (verified) item.pdfPage else 0,
+                evidenceQuote = if (verified) item.quoteAnchor else "",
             )
         }
 }

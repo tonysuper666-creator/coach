@@ -2814,14 +2814,19 @@ internal class TextbookLibrary(
     }
 
     internal data class SnapshotPageMeta(val number: Int, val text: String, val ocr: Boolean)
-    internal data class BookSnapshotMeta(val format: String, val title: String, val pages: Map<Int, SnapshotPageMeta>)
+    internal data class BookSnapshotMeta(
+        val format: String, val title: String, val pages: Map<Int, SnapshotPageMeta>, val hasStructure: Boolean,
+    )
 
     /** 仅查询校验快照所需的书名/格式与目标页文本，避免每次讲解整本加载全部页与结构（#10b）。 */
     @Synchronized fun bookSnapshotMeta(bookId: String, pageNumbers: Collection<Int>): BookSnapshotMeta? = database().use { db ->
-        val header = db.prepareStatement("SELECT format, title FROM books WHERE id=? LIMIT 1").use { sql ->
+        val header = db.prepareStatement("""
+            SELECT format, title, EXISTS(SELECT 1 FROM book_structures WHERE book=books.id)
+            FROM books WHERE id=? LIMIT 1
+        """.trimIndent()).use { sql ->
             sql.setString(1, bookId)
             sql.executeQuery().use { row ->
-                if (!row.next()) null else row.getString(1) to row.getString(2)
+                if (!row.next()) null else Triple(row.getString(1), row.getString(2), row.getBoolean(3))
             }
         } ?: return@use null
         val distinctPages = pageNumbers.distinct()
@@ -2839,7 +2844,7 @@ internal class TextbookLibrary(
                 }
             }
         }
-        BookSnapshotMeta(header.first, header.second, pages)
+        BookSnapshotMeta(header.first, header.second, pages, header.third)
     }
 
     internal data class PersistedAskThread(

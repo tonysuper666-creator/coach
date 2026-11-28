@@ -169,10 +169,11 @@ internal object ExplainWire {
      * alone, and a short passage with nothing around it came back 「依据不足」 on every try. It now carries its own
      * page and the pages either side, with the selection standing in for the blocks it overlaps.
      */
-    fun pageContext(book: Textbook, chosen: SourceBlock): ExplainSectionContext? {
+    @JvmOverloads
+    fun pageContext(book: Textbook, chosen: SourceBlock, snapSentences: Boolean = book.structure != null): ExplainSectionContext? {
         if (chosen.text.isBlank()) return null
         val pages = book.pages.filter { it.number in chosen.page - 1..chosen.page + 1 }
-        val around = StudyCoachCourse.blocks(book.id, pages, snapSentences = book.structure != null)
+        val around = StudyCoachCourse.blocks(book.id, pages, snapSentences = snapSentences)
             .filter { !it.heading && it.text.isNotBlank() }
         if (around.none { it.page == chosen.page }) return null
         val inside = around.any { it.id == chosen.id || (it.page == chosen.page && chosen.text.trim() in it.text) }

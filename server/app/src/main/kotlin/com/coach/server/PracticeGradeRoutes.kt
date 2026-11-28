@@ -149,7 +149,8 @@ fun Application.practiceGradeRoutes(
                         if (id.isBlank() || page <= 0 || text.isBlank() || startUtf16 > Int.MAX_VALUE - 900) null
                         else ChapterOpenSourceBlock(id, page, text.take(900), startUtf16)
                     }
-                    val pack = activeService.generateChapterOpen(bookId, chapterId, blocks, friend, device)
+                    val language = ServerExplainLang.parse((input["explainLang"] as? JsonPrimitive)?.contentOrNull)
+                    val pack = activeService.generateChapterOpen(bookId, chapterId, blocks, friend, device, language)
                     val body = buildJsonObject {
                         put("stem", pack.stem)
                         put("points", buildJsonArray {

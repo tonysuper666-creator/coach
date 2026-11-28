@@ -1,5 +1,6 @@
 package com.coach.desktop.books
 
+import kotlin.test.assertNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -60,5 +61,47 @@ class ChapterOpenSourceTest {
         assertEquals("turns.\r\nA lamp", page.substring(point.startUtf16, point.endUtf16))
         assertEquals(page.substring(point.startUtf16, point.endUtf16), point.quoteAnchor)
         assertEquals(fixed, ChapterOpenJson.run { fixed.withPageOffsets(listOf(block)) { page } })
+    }
+    @Test
+    fun gradedQuoteSurvivesSavingAndSelectsTheWholeEvidenceSentence() {
+        val prefix = "🌊 A bell sounds.\r\n"
+        val repeated = "The lookout waits while the signal changes color."
+        val page = "$prefix$repeated $repeated"
+        val start = page.lastIndexOf(repeated)
+        val point = ChapterOpenPoint("P1", "A change is visible", "b", 11, repeated.take(40), start, start + 40)
+        val response = PracticeGradeDiagnoseResponse(mode = "CHAPTER_OPEN", rubricItems = listOf(
+            PracticeRubricItemGrade("P1", "PARTIAL", pdfPage = 11, quoteAnchor = "changes color", anchorVerified = true),
+        ))
+        val attempt = ChapterOpenAttempt(1, "answer", ChapterOpenJson.judgementsFrom(response))
+        val loaded = ChapterOpenJson.decodeAttempts(ChapterOpenJson.encodeAttempts(listOf(attempt))).single()
+        val anchor = requireNotNull(point.rereadAnchor(loaded.items.single()) { page })
+        assertEquals(start, anchor.startUtf16)
+        assertEquals(page.length, anchor.endUtf16)
+        assertEquals(repeated, anchor.quoteAnchor)
+    }
+
+    @Test
+    fun gradingCanCiteAnotherSentenceOrPageAndLegacyAttemptsStillOpen() {
+        val page = "One wave follows another. Then the bell sounds."
+        val point = ChapterOpenPoint("P1", "The bell signals a change", "b", 3, "One wave", 0, 8)
+        val old = ChapterOpenJson.decodeAttempts("""[{"items":[{"id":"P1","verdict":"ZERO"}]}]""").single().items.single()
+        assertEquals("One wave follows another.", point.rereadAnchor(old) { page }?.quoteAnchor)
+        val graded = old.copy(evidencePage = 69, evidenceQuote = "bell sounds")
+        val anchor = requireNotNull(point.rereadAnchor(graded) { if (it == 69) page else null })
+        assertEquals(69, anchor.pdfPage)
+        assertEquals("Then the bell sounds.", anchor.quoteAnchor)
+        assertNull(point.rereadAnchor(graded) { "$page $page" })
+        assertNull(point.rereadAnchor(graded) { "Missing evidence." })
+    }
+
+    @Test
+    fun generationUsesReadingLanguageAndOldEnglishStemsCanOpenInChinese() {
+        val request = ChapterOpenJson.buildGenerateRequest("b", "c", emptyList(), ExplainLanguage.ZH) { null }
+        assertEquals("ZH", request.getValue("explainLang").jsonPrimitive.content)
+        val saved = ChapterOpenQuestion("Explain the chapter.", emptyList())
+        assertTrue(saved.displayStem(ExplainLanguage.ZH).contains("这一章"))
+        assertEquals(saved.stem, saved.displayStem(ExplainLanguage.EN))
+        val localized = saved.copy(stem = "为什么要观察潮位？")
+        assertEquals(localized.stem, localized.displayStem(ExplainLanguage.ZH))
     }
 }

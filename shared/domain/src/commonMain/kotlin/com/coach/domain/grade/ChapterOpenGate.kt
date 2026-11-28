@@ -30,6 +30,8 @@ data class ChapterOpenJudgement(
     val verdict: String,
     val reason: String,
     val missCause: String = "",
+    val evidencePage: Int = 0,
+    val evidenceQuote: String = "",
 )
 
 data class ChapterOpenSourceBlock(

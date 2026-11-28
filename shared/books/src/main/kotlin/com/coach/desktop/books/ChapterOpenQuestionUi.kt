@@ -40,6 +40,7 @@ internal fun ChapterOpenQuestionCard(
     bookId: String,
     chapterId: String,
     chapterTitle: String,
+    language: ExplainLanguage,
     pageText: (Int) -> String?,
     blocks: List<SourceBlock>,
     draft: ChapterPracticeDraft,
@@ -63,7 +64,7 @@ internal fun ChapterOpenQuestionCard(
     val prose = remember(blocks) { blocks.filter { !it.heading && it.text.isNotBlank() } }
     val saveDraft by rememberUpdatedState(onDraftChange)
 
-    LaunchedEffect(chapterId, draft.openQuestionJson, fetchNonce, aiEnabled, prose.size) {
+    LaunchedEffect(chapterId, draft.openQuestionJson, fetchNonce, aiEnabled, prose.size, language) {
         if (question != null || !aiEnabled || prose.isEmpty()) return@LaunchedEffect
         if (fetchNonce == 0 && draft.openQuestionJson.isNotBlank()) {
             error = "保存的开放题读不出来，可以重新出一道。"
@@ -72,7 +73,7 @@ internal fun ChapterOpenQuestionCard(
         busy = true
         error = null
         try {
-            val wire = ChapterOpenJson.buildGenerateRequest(bookId, chapterId, prose, pageText)
+            val wire = ChapterOpenJson.buildGenerateRequest(bookId, chapterId, prose, language, pageText)
             val res = withContext(Dispatchers.IO) { explainer.generateChapterOpenQuestion(wire) }
             val body = res.body
             if (body == null) {
@@ -160,6 +161,7 @@ internal fun ChapterOpenQuestionCard(
                     bookId = bookId,
                     chapterId = chapterId,
                     question = question,
+                    language = language,
                     attempts = attempts,
                     pageText = pageText,
                     draft = draft,
@@ -179,6 +181,7 @@ private fun ChapterOpenAnswerBody(
     bookId: String,
     chapterId: String,
     question: ChapterOpenQuestion,
+    language: ExplainLanguage,
     attempts: List<ChapterOpenAttempt>,
     pageText: (Int) -> String?,
     draft: ChapterPracticeDraft,
@@ -199,7 +202,7 @@ private fun ChapterOpenAnswerBody(
     val answering = attempts.isEmpty() || canRetry
     val history = remember(attempts) { ChapterOpenJson.historyOf(attempts) }
 
-    Text(question.stem, style = MaterialTheme.typography.bodyMedium, color = colors.fgPrimary)
+    Text(question.displayStem(language), style = MaterialTheme.typography.bodyMedium, color = colors.fgPrimary)
     attempts.forEachIndexed { index, attempt ->
         Text(
             if (index == 0) "第一次" else "再答一次",
@@ -207,24 +210,17 @@ private fun ChapterOpenAnswerBody(
             color = colors.fgSecondary,
             modifier = Modifier.testTag("chapter-open-attempt-$index"),
         )
+        val anchors = remember(question, attempt, pageText) {
+            attempt.items.associate { item ->
+                val point = question.points.firstOrNull { it.id == item.id }
+                item.id to point?.rereadAnchor(item, pageText)
+            }
+        }
         RubricAnnotationSheet(
             studentDraft = attempt.answer,
-            response = attempt.toGradeResponse(question),
+            response = attempt.toGradeResponse(anchors),
             onJumpPage = { _, _ -> },
-            onJumpItem = { item ->
-                val point = question.points.firstOrNull { it.id == item.cid }
-                if (point != null) {
-                    onOpenAnchor(
-                        BookCompanionAnchor(
-                            pdfPage = point.page,
-                            blockId = point.blockId,
-                            startUtf16 = point.startUtf16,
-                            endUtf16 = point.endUtf16,
-                            quoteAnchor = point.quoteAnchor,
-                        ),
-                    )
-                }
-            },
+            onJumpItem = { item -> anchors[item.cid]?.let(onOpenAnchor) },
         )
     }
     if (answering && attempts.size < 2) {
@@ -309,19 +305,18 @@ private fun ChapterOpenAnswerBody(
     }
 }
 
-private fun ChapterOpenAttempt.toGradeResponse(question: ChapterOpenQuestion): PracticeGradeDiagnoseResponse {
-    val byId = question.points.associateBy { it.id }
+private fun ChapterOpenAttempt.toGradeResponse(anchors: Map<String, BookCompanionAnchor?>): PracticeGradeDiagnoseResponse {
     return PracticeGradeDiagnoseResponse(
         mode = "CHAPTER_OPEN",
         rubricItems = items.map { item ->
-            val point = byId[item.id]
+            val anchor = anchors[item.id]
             PracticeRubricItemGrade(
                 cid = item.id,
                 verdict = item.verdict,
                 feedbackNoteZh = item.reason,
-                pdfPage = point?.page ?: 0,
-                quoteAnchor = point?.quoteAnchor.orEmpty(),
-                anchorVerified = point != null,
+                pdfPage = anchor?.pdfPage ?: 0,
+                quoteAnchor = anchor?.quoteAnchor.orEmpty(),
+                anchorVerified = anchor != null,
                 missCause = item.missCause,
             )
         },

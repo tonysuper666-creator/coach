@@ -1715,6 +1715,7 @@ class PracticeGradeAndDiagnoseService(
         blocks: List<ChapterOpenSourceBlock>,
         friend: String? = null,
         device: String? = null,
+        language: ServerExplainLang = ServerExplainLang.BILINGUAL,
     ): ChapterOpenPack {
         val usable = blocks
             .filter { it.id.isNotBlank() && it.page > 0 && it.text.isNotBlank() }
@@ -1722,7 +1723,7 @@ class PracticeGradeAndDiagnoseService(
             .map { it.copy(text = it.text.take(900)) }
         require(usable.isNotEmpty()) { "这一章没有可用于出题的正文。" }
         val active = if (friend != null) FriendScopedBatchTransport(transport, friend, device.orEmpty()) else transport
-        val first = requestChapterOpen(active, bookId, chapterId, usable, repairNote = "")
+        val first = requestChapterOpen(active, bookId, chapterId, usable, language, repairNote = "")
         if (first.stem.isNotBlank() && first.points.size >= ChapterOpenGate.MIN_POINTS) {
             return first.copy(points = first.points.take(ChapterOpenGate.MAX_POINTS))
         }
@@ -1731,6 +1732,7 @@ class PracticeGradeAndDiagnoseService(
             bookId,
             chapterId,
             usable,
+            language,
             repairNote = "Return at least three distinct claims in your own words, with a unique point id and a valid sentenceId for each.",
         )
         require(second.stem.isNotBlank() && second.points.size >= ChapterOpenGate.MIN_POINTS) {
@@ -1744,6 +1746,7 @@ class PracticeGradeAndDiagnoseService(
         bookId: String,
         chapterId: String,
         blocks: List<ChapterOpenSourceBlock>,
+        language: ServerExplainLang,
         repairNote: String,
     ): ChapterOpenPack {
         // The model selects a sentence by number. Keep the exact source string and its UTF-16
@@ -1766,6 +1769,7 @@ class PracticeGradeAndDiagnoseService(
         }
         val user = buildString {
             if (repairNote.isNotBlank()) append(repairNote).append("\n\n")
+            appendLine(StudyModePromptBuilder.langInstruction(language))
             append("Numbered source sentences. For each claim return the number of its supporting sentence.\n")
             sentences.forEachIndexed { index, sentence ->
                 append("[${index + 1}] ${sentence.text}\n")

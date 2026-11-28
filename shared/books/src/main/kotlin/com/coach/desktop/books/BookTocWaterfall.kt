@@ -61,11 +61,15 @@ internal object BookTocWaterfall {
         RegexOption.IGNORE_CASE,
     )
     private val FRONT_MATTER_TITLE = Regex(
-        """^(?:Preface|Foreword|About\s+the\s+Authors?|Authors?[’']?\s+Acknowledgments?|Publisher[’']?s?\s+Acknowledgments?|Acknowledg(?:e)?ments?|Suggested\s+Pathways.*|How\s+to\s+Use\s+This\s+Book|Introduction\s+to\s+the\s+Book|(?:《[^》]{1,30}》\s*)?(?:作者\s*|著者\s*|译者\s*|譯者\s*|编者\s*|編者\s*)?(?:前\s*言|序\s*言?|自\s*序|代\s*序|导\s*言|導\s*言|引\s*言|编\s*者\s*按|凡\s*例|致\s*谢))$""",
+        """^(?:Preface(?:\s+(?:to|for)\s+.{1,60})?|Foreword|About\s+the\s+Authors?|Authors?[’']?\s+Acknowledgments?|Publisher[’']?s?\s+Acknowledgments?|Acknowledg(?:e)?ments?|Suggested\s+Pathways.*|How\s+to\s+Use\s+This\s+Book|Introduction\s+to\s+the\s+Book|(?:《[^》]{1,30}》\s*)?(?:作者\s*|著者\s*|译者\s*|譯者\s*|编者\s*|編者\s*)?(?:前\s*言|序\s*言?|自\s*序|代\s*序|导\s*言|導\s*言|引\s*言|编\s*者\s*按|凡\s*例|致\s*谢))$""",
         RegexOption.IGNORE_CASE,
     )
     private val BACK_MATTER_TITLE = Regex(
         """^(?:Bibliography|References|Solutions|Answer\s+Key|Colophon|Uncopyright|Conflicts?\s+of\s+Interests?(?:\s+Statement)?|Works\s+Cited|(?:Author|Subject|Name|General)\s+Index|Index|Glossary|Endnotes|参考文献|引用文献|索\s*引|主题索引|人名索引|后\s*记|跋|[\p{IsHan}]{1,6}跋|經典釋文|[\p{IsHan}]{2,10}音義|注\s*釋|註\s*釋)$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val INDEX_BACK_MATTER_TITLE = Regex(
+        """^(?:(?:Author|Subject|Name|General)\s+Index|Index|索\s*引|主题索引|人名索引)$""",
         RegexOption.IGNORE_CASE,
     )
     private val APPENDIX_TITLE = Regex(
@@ -309,7 +313,7 @@ internal object BookTocWaterfall {
             return ClassifiedOutline(TocNodeKind.SUBSECTION, null, cleaned)
         }
         CN_CHAPTER_PREFIX.matchEntire(cleaned)?.let { m ->
-            val kind = if (rawLevel >= 2 && !CN_EXPLICIT_CHAPTER.matches(m.groupValues[1])) TocNodeKind.SECTION else TocNodeKind.CHAPTER
+            val kind = if (rawLevel >= 2) TocNodeKind.SECTION else TocNodeKind.CHAPTER
             return ClassifiedOutline(kind, m.groupValues[1], cleaned)
         }
         CN_NUM_L1.matchEntire(cleaned)?.let { m ->
@@ -496,7 +500,7 @@ internal object BookTocWaterfall {
     ): Map<Int, BookPageRole> {
         if (tocNodes.isEmpty() && nativeBodyStart == null) return initial
         val firstBodyPage = nativeBodyStart?.importPage ?: BookBoundaries.openingNode(tocNodes)?.startPage
-        val lastChapterPage = tocNodes.lastOrNull { it.kind == TocNodeKind.CHAPTER }?.startPage ?: 0
+        val lastChapterPage = tocNodes.lastOrNull { it.kind == TocNodeKind.CHAPTER || it.kind == TocNodeKind.APPENDIX }?.startPage ?: 0
         val firstBackNode = tocNodes.firstOrNull { it.kind == TocNodeKind.BACK_MATTER && it.startPage > lastChapterPage }
         val firstBackPage = firstBackNode?.startPage
         val hasExplicitFront = tocNodes.any { it.kind == TocNodeKind.FRONT_MATTER && (firstBodyPage == null || it.startPage < firstBodyPage) }
@@ -598,21 +602,57 @@ internal object BookTocWaterfall {
             }) || (it.rawLevel <= 3 && ROMAN_CHAPTER.matches(it.rawTitle))
         } else -1
         var seenChapter = false
-        var inBackMatter = false
+        var lastChapterNum: Int? = null
+        var currentBodyRawLevel: Int? = null
         // Preserve the source tree while classifying labels. A numbered bookmark inside
-        // "Solutions" or "Preface" indexes that material, even when it says "Chapter 1".
+        // "Solutions" or "Preface" indexes that material, even when it says "Chapter 1",
+        // while a chapter-nested "Glossary" or "References" stays a section of its chapter.
+        val ancestors = ArrayDeque<Pair<Int, TocNodeKind>>()
         val matterAncestors = ArrayDeque<Pair<Int, TocNodeKind>>()
+        val preClassified = effectiveCandidates.map { classifyOutlineLabel(it.rawTitle, it.rawLevel) }
         val filtered = effectiveCandidates.mapIndexedNotNull { index, cand ->
-            val classified = classifyOutlineLabel(cand.rawTitle, cand.rawLevel)
+            val classified = preClassified[index]
             val nativeOutline = epub || cand.source == HeadingSource.PDF_OUTLINE
+            while (ancestors.isNotEmpty() && ancestors.last().first >= cand.rawLevel) {
+                ancestors.removeLast()
+            }
             while (matterAncestors.isNotEmpty() && matterAncestors.last().first >= cand.rawLevel) {
                 matterAncestors.removeLast()
             }
-            val inherited = matterAncestors.lastOrNull()?.second
-            if (nativeOutline && classified.kind in setOf(TocNodeKind.FRONT_MATTER, TocNodeKind.BACK_MATTER) &&
-                !classified.isScaffoldNoise) {
-                matterAncestors.addLast(cand.rawLevel to (inherited ?: classified.kind))
-            }
+            val directParent = ancestors.lastOrNull()?.second
+            val inherited = if (nativeOutline) {
+                matterAncestors.lastOrNull()?.second
+            } else if (cand.source == HeadingSource.HEADING_RULE) {
+                matterAncestors.lastOrNull { it.second == TocNodeKind.BACK_MATTER }?.second
+            } else null
+            val nestedUnderChapter = currentBodyRawLevel?.let { cand.rawLevel > it } == true
+            val isTrailingBookIndex = classified.kind == TocNodeKind.BACK_MATTER &&
+                INDEX_BACK_MATTER_TITLE.matches(classified.title.trimEnd('.', ':')) &&
+                ((index + 1) until effectiveCandidates.size).all { nextIdx ->
+                    val nextInfo = preClassified[nextIdx]
+                    nextInfo.isScaffoldNoise || nextInfo.title.isEmpty() || nextInfo.kind == TocNodeKind.BACK_MATTER
+                }
+            val hasLaterPeerBodyChapter = !nestedUnderChapter &&
+                seenChapter &&
+                classified.kind == TocNodeKind.BACK_MATTER &&
+                ((index + 1) until effectiveCandidates.size).any { nextIdx ->
+                    val nextCand = effectiveCandidates[nextIdx]
+                    val nextInfo = preClassified[nextIdx]
+                    nextCand.rawLevel <= cand.rawLevel &&
+                        !nextInfo.isScaffoldNoise &&
+                        (nextInfo.kind == TocNodeKind.PART ||
+                            (nextInfo.kind == TocNodeKind.CHAPTER &&
+                                (nextInfo.chapterNumberHint == null || lastChapterNum == null || nextInfo.chapterNumberHint > lastChapterNum!!)))
+                }
+            val chapterNestedBackMatter = inherited == null &&
+                classified.kind == TocNodeKind.BACK_MATTER &&
+                !isTrailingBookIndex &&
+                (nestedUnderChapter || hasLaterPeerBodyChapter)
+            val cnChapterUnderPart = inherited == null &&
+                directParent == TocNodeKind.PART &&
+                classified.kind == TocNodeKind.SECTION &&
+                classified.numberLabel != null &&
+                CN_EXPLICIT_CHAPTER.matches(classified.numberLabel)
             val info = when {
                 cand.source == HeadingSource.PDF_OUTLINE && classified.title.endsWith(".pdf", ignoreCase = true) ->
                     classified.copy(isScaffoldNoise = true)
@@ -621,8 +661,13 @@ internal object BookTocWaterfall {
                     classified.copy(kind = TocNodeKind.PART)
                 chroniclePartMode && classified.title.startsWith("史記 ") ->
                     classified.copy(kind = TocNodeKind.CHAPTER)
-                !epub && inBackMatter && classified.kind != TocNodeKind.BACK_MATTER ->
-                    classified.copy(kind = TocNodeKind.BACK_MATTER)
+                chapterNestedBackMatter -> {
+                    val demotedKind = if (directParent in setOf(TocNodeKind.SECTION, TocNodeKind.SUBSECTION)) {
+                        TocNodeKind.SUBSECTION
+                    } else TocNodeKind.SECTION
+                    classified.copy(kind = demotedKind)
+                }
+                cnChapterUnderPart -> classified.copy(kind = TocNodeKind.CHAPTER)
                 !epub && seenChapter && cand.rawLevel == 1 && classified.kind == TocNodeKind.FRONT_MATTER &&
                     cand.source == HeadingSource.HEADING_RULE ->
                     classified.copy(kind = TocNodeKind.CHAPTER)
@@ -636,10 +681,29 @@ internal object BookTocWaterfall {
                 else -> classified
             }
             val finalInfo = if (cand.explicitKind != null) info.copy(kind = cand.explicitKind) else info
-            if (finalInfo.kind == TocNodeKind.CHAPTER) seenChapter = true
-            if (finalInfo.kind == TocNodeKind.BACK_MATTER) inBackMatter = true
-            if (finalInfo.isScaffoldNoise || finalInfo.title.isEmpty()) null
-            else ClassifiedItem(cand, finalInfo)
+            if (finalInfo.isScaffoldNoise || finalInfo.title.isEmpty()) {
+                null
+            } else {
+                ancestors.addLast(cand.rawLevel to finalInfo.kind)
+                if ((nativeOutline && classified.kind in setOf(TocNodeKind.FRONT_MATTER, TocNodeKind.BACK_MATTER) &&
+                        finalInfo.kind in setOf(TocNodeKind.FRONT_MATTER, TocNodeKind.BACK_MATTER)) ||
+                    (cand.source == HeadingSource.HEADING_RULE && classified.kind == TocNodeKind.BACK_MATTER &&
+                        finalInfo.kind == TocNodeKind.BACK_MATTER)
+                ) {
+                    matterAncestors.addLast(cand.rawLevel to (inherited ?: finalInfo.kind))
+                }
+                when (finalInfo.kind) {
+                    TocNodeKind.CHAPTER -> {
+                        seenChapter = true
+                        if (finalInfo.chapterNumberHint != null) lastChapterNum = finalInfo.chapterNumberHint
+                        currentBodyRawLevel = cand.rawLevel
+                    }
+                    TocNodeKind.APPENDIX -> currentBodyRawLevel = cand.rawLevel
+                    TocNodeKind.PART, TocNodeKind.FRONT_MATTER, TocNodeKind.BACK_MATTER -> currentBodyRawLevel = null
+                    else -> {}
+                }
+                ClassifiedItem(cand, finalInfo)
+            }
         }
         if (filtered.isEmpty()) return emptyList()
 

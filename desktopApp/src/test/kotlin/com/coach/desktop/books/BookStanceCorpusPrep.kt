@@ -478,6 +478,7 @@ object BookStanceCorpusPrep {
                 val bundle = CollectionQaRetriever.retrieve(
                     library = library,
                     collectionId = colId,
+                    useBookStances = true,
                     question = questionText,
                     readThroughPageOverrides = overrides.takeIf { it.isNotEmpty() },
                 )

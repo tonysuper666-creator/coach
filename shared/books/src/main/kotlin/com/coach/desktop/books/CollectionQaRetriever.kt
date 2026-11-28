@@ -583,18 +583,20 @@ internal object CollectionQaRetriever {
         currentBookId: String? = null,
         readThroughPageOverrides: Map<String, Int?>? = null,
         extraEnglishTerms: List<String> = emptyList(),
+        useBookStances: Boolean = collectionId == CollectionQaVirtualCollections.READ_LIBRARY_ID,
     ): RetrievalBundle = library.withCourseDatabase { db ->
-        retrieveWithConnection(db, library, collectionId, question, currentBookId, readThroughPageOverrides, extraEnglishTerms)
+        retrieveWithConnection(db, library, collectionId, question, currentBookId, readThroughPageOverrides, extraEnglishTerms, useBookStances)
     }
 
-    internal fun retrieveWithConnection(
+    private fun retrieveWithConnection(
         db: Connection,
         library: TextbookLibrary,
         collectionId: String,
         question: String,
-        currentBookId: String? = null,
-        readThroughPageOverrides: Map<String, Int?>? = null,
-        extraEnglishTerms: List<String> = emptyList(),
+        currentBookId: String?,
+        readThroughPageOverrides: Map<String, Int?>?,
+        extraEnglishTerms: List<String>,
+        useBookStances: Boolean,
     ): RetrievalBundle {
         val isVirtualReadLibrary = collectionId == CollectionQaVirtualCollections.READ_LIBRARY_ID
         val collectionRow = if (isVirtualReadLibrary) {
@@ -612,8 +614,10 @@ internal object CollectionQaRetriever {
         // 阶段 2 上线边界：库/合集内每本书都「已判定」才走新路径；有一本「未判定」整次走旧路径。
         val stanceSource = BookStanceSources.forLibrary(library)
         val determinedByBookId = LinkedHashMap<String, BookStanceResolution.Determined>()
-        var allStancesDetermined = collectionMaterials.isNotEmpty()
-        for (mat in collectionMaterials) {
+        // The course companion and course search also use this retriever for conflicts and read-book filtering.
+        val stanceMaterials = if (useBookStances) collectionMaterials else emptyList()
+        var allStancesDetermined = stanceMaterials.isNotEmpty()
+        for (mat in stanceMaterials) {
             val res = runCatching {
                 val loaded = runCatching { library.book(mat.bookId) }.getOrNull()
                 if (loaded != null) stanceSource.resolve(loaded)
@@ -2471,6 +2475,7 @@ internal object CollectionQaEngine {
         currentBookId: String? = null,
         overrideStance: BookStance? = null,
         readThroughPageOverrides: Map<String, Int?>? = null,
+        useBookStances: Boolean = collectionId == CollectionQaVirtualCollections.READ_LIBRARY_ID,
         remoteAsk: suspend (JsonObject) -> CourseServerCallResult,
     ): Result<CollectionQaTurn> {
         val cleanQ = question.trim()
@@ -2482,7 +2487,7 @@ internal object CollectionQaEngine {
         }
         val reqId = UUID.randomUUID().toString().replace("-", "").take(16)
         var bundle = withContext(Dispatchers.IO) {
-            CollectionQaRetriever.retrieve(library, collectionId, cleanQ, currentBookId, readThroughPageOverrides)
+            CollectionQaRetriever.retrieve(library, collectionId, cleanQ, currentBookId, readThroughPageOverrides, useBookStances = useBookStances)
         }
         if (bundle.needsCrossLingualExpansion) {
             val expandPayload = CollectionQaJson.encodeExpandQueryRequest(
@@ -2516,7 +2521,7 @@ internal object CollectionQaEngine {
                 bundle = withContext(Dispatchers.IO) {
                     CollectionQaRetriever.retrieve(
                         library, collectionId, cleanQ, currentBookId, readThroughPageOverrides,
-                        extraEnglishTerms = expanded,
+                        extraEnglishTerms = expanded, useBookStances = useBookStances,
                     )
                 }
             }

@@ -462,6 +462,7 @@ internal fun BookPageView(
             }
             var localPages by remember(state, inputs) { mutableStateOf<List<BookLaidPage>?>(null) }
             var localRange by remember(state, inputs) { mutableStateOf(IntRange.EMPTY) }
+            var firstWindowMeasured by remember(state, inputs) { mutableStateOf(false) }
             val target = state.anchor
             // A far jump can arrive while the full book is still being measured.
             // Cancel only the old preview, and never feed an unrelated viewport back into the anchor.
@@ -495,9 +496,11 @@ internal fun BookPageView(
                     }
                     localRange = window.pages.first().number..window.pages.last().number
                 }
+                firstWindowMeasured = true
             }
             LaunchedEffect(state, inputs) {
                 if (fullPages != null) return@LaunchedEffect
+                snapshotFlow { firstWindowMeasured }.first { it }
                 // Measure with a worker-owned cache. Closing or switching views cancels this pagination.
                 val laidOut = withContext(Dispatchers.Default) {
                     val context = currentCoroutineContext()

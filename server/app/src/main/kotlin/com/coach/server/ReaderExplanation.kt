@@ -254,7 +254,7 @@ class ReaderExplanation internal constructor(private val actor: LedgerActor, pri
                                         else -> "Restate the idea in simpler words."
                                     }}
                                     Output exactly one JSON object, with no fences, commentary or self-correction outside it:
-                                    {"paragraphs":[{"text":"one short Chinese paragraph","anchors":["S1"]}]}
+                                    ${if (sentenceSources) """{"paragraphs":[{"text":"一句解释。","anchors":["S1"],"quotes":{"S1":"verbatim substring"}}]}""" else """{"paragraphs":[{"text":"one short Chinese paragraph","anchors":["S1"]}]}"""}
                                     ${if (sentenceSources) "Also include quotes on every paragraph: a JSON object mapping each cited anchor to a short, unique, verbatim substring of the sentence that supports the answer in that block. Copy original punctuation. Use a separate paragraph for a different supporting sentence." else "Use only these keys."} ${when { lesson -> "One to six short paragraphs"; kind == "ask" -> "One to three short paragraphs"; else -> "One or two paragraphs" }}; each needs nonempty text and one or more supporting anchor IDs.
                                     Each text must be a single plain paragraph: no line breaks, headings, lists, Markdown or inline anchors.
                                     Never guess anchor IDs. In text values use no quotation marks of any kind; write source terms bare.

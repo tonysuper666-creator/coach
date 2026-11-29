@@ -84,6 +84,7 @@ internal object CollectionQaRetriever {
         val requestedWeeks: Set<Int>,
         val roleBoosts: Set<CourseMaterialRole>,
         val allMatchTerms: Set<String>,
+        val definitionIntent: Boolean = false,
     )
 
     private val weekPattern = Regex("""第\s*(\d{1,2})\s*周|week\s*(\d{1,2})""", RegexOption.IGNORE_CASE)
@@ -96,6 +97,20 @@ internal object CollectionQaRetriever {
     private val definitionCueRegex = Regex(
         """(?i)\b(?:is\s+that\s+which|that\s+which\s+men\s+call|is\s+called|are\s+called|defined\s+as|definition\s+of|consists\s+in|is\s+this\s+principle|may\s+be\s+assumed\s+to\s+be|will\s+be\s+admitted\s+to\s+be|there\s+is\s+(?:a\s+)?difference|difference\s+between|distinction\s+between|form\s+an\s+opinion|first\s+opinion|one\s+test|refers\s+to|signifies|means\s+that|whereas|on\s+the\s+other\s+hand)\b|是指|指的是|定义为|所谓|区别在于|不同之处|判断.{0,6}标准""",
     )
+    // "什么是 X / X 的定义 / What is X?" — the asker wants the textbook's own definition passage.
+    private val definitionIntentRegex = Regex(
+        """(?i)定义|什么是|是什么|什么叫|何谓|含义|\bwhat\s+(?:is|are)\b|\bdefin(?:e|ed|ition)\b|\bmeaning\s+of\b""",
+    )
+    private val definitionHeadingCueRegex = Regex("""(?i)\bdefin|\bwhat\s+(?:is|are)\b|定义|含义|是什么""")
+    private val definitionSentenceCueRegex = Regex(
+        """(?i)\b(?:defined\s+(?:as|to\s+be)|definition\s+of|we\s+define|is\s+called|are\s+called|refers\s+to)\b|是指|指的是|定义为|所谓""",
+    )
+    // End-of-chapter apparatus (glossary, section summary, exercises): restates a definition but is not the body text.
+    private val chapterApparatusLineRegex = Regex(
+        """(?i)^(?:(?:chapter\s+\d+\s*[•·|-]\s*)?(?:glossary|section\s+summary|chapter\s+summary|key\s+terms|key\s+concepts(?:\s+and\s+summary)?|conceptual\s+questions|problems\s*(?:&|and)\s*exercises|review\s+questions|critical\s+thinking\s+questions|self-check\s+questions)(?:\s+\d{1,4})?|术语表|本章小结|章末习题|复习题)$""",
+    )
+    private val apparatusRequestRegex = Regex("""(?i)术语表|小结|总结|习题|练习|复习题|glossary|summary|exercise|problem|review\s+question""")
+
     private val boilerplateRegex = Regex(
         """(?i)(?:project\s+gutenberg|www\.gutenberg\.org|ebook\s+is\s+for\s+the\s+use\s+of|terms\s+of\s+the\s+project\s+gutenberg|end\s+of\s+(?:the\s+)?project\s+gutenberg|defect\s+in\s+this\s+electronic\s+work|full\s+project\s+gutenberg\s+license|limited\s+warranty\s+and\s+disclaimer\s+of\s+damages)""",
     )
@@ -1428,6 +1443,7 @@ internal object CollectionQaRetriever {
             requestedWeeks = requestedWeeks,
             roleBoosts = roleBoosts,
             allMatchTerms = allMatch,
+            definitionIntent = definitionIntentRegex.containsMatchIn(question),
         )
     }
 
@@ -1445,6 +1461,9 @@ internal object CollectionQaRetriever {
         val hasBoilerplate: Boolean,
         val isTocOrIndex: Boolean,
         val ftsHit: Boolean,
+        val definitionHeadingHit: Boolean = false,
+        val definitionSentenceHit: Boolean = false,
+        val isChapterApparatus: Boolean = false,
     )
 
     private fun looksLikeTocOrIndexPage(rawText: String): Boolean {
@@ -1474,6 +1493,17 @@ internal object CollectionQaRetriever {
         val slots = queryProfile.conceptSlots
         if (slots.isEmpty()) return emptyList()
         val coreSlotsTotal = slots.count { it.baseImportance >= 0.8 }
+        // Concept head terms for definition questions: phrases / Chinese terms, plus strong single-word targets
+        // (e.g. 功的定义 -> "work"), so a heading like "Work: The Scientific Definition" counts as the definition spot.
+        val definitionHeadTerms = if (queryProfile.definitionIntent) {
+            slots.filter { it.baseImportance >= 0.8 }
+                .flatMap { slot -> slot.terms.filter { it.isPhrase || it.isChinese || it.weight >= 0.9 } }
+                .filter { it.text !in enCueWords && it.text.length >= 2 }
+                .distinctBy { it.text }
+        } else {
+            emptyList()
+        }
+        val penalizeApparatus = queryProfile.definitionIntent && !apparatusRequestRegex.containsMatchIn(queryProfile.rawQuestion)
 
         val ftsBoostPages = HashSet<Pair<String, Int>>()
         val ftsTokens = queryProfile.englishTerms
@@ -1630,6 +1660,32 @@ internal object CollectionQaRetriever {
                             }
                         }
 
+                        var defHeadingHit = false
+                        var defSentenceHit = false
+                        var apparatus = false
+                        if (definitionHeadTerms.isNotEmpty()) {
+                            fun hasHeadTerm(textLower: String, words: Set<String>): Boolean = definitionHeadTerms.any { term ->
+                                if (term.isPhrase || term.isChinese) term.text in textLower else term.text in words
+                            }
+                            for (rawLine in rawText.lineSequence()) {
+                                val line = rawLine.trim()
+                                if (line.isEmpty()) continue
+                                if (penalizeApparatus && line.length <= 80 && chapterApparatusLineRegex.matches(line)) apparatus = true
+                                if (line.length > 80 || !definitionHeadingCueRegex.containsMatchIn(line)) continue
+                                val lineLower = SentenceCitationGate.normalizeText(line).lowercase()
+                                val lineWords = enPageWordRegex.findAll(lineLower).map { it.value }.toHashSet()
+                                if (hasHeadTerm(lineLower, lineWords)) defHeadingHit = true
+                            }
+                            for (sentence in sentences) {
+                                if (!definitionSentenceCueRegex.containsMatchIn(sentence)) continue
+                                val words = enPageWordRegex.findAll(sentence).map { it.value }.toHashSet()
+                                if (hasHeadTerm(sentence, words)) {
+                                    defSentenceHit = true
+                                    break
+                                }
+                            }
+                        }
+
                         rawPages += RawScoredPage(
                             mat = mat,
                             page = page,
@@ -1644,6 +1700,9 @@ internal object CollectionQaRetriever {
                             hasBoilerplate = boilerplateRegex.containsMatchIn(normLower),
                             isTocOrIndex = looksLikeTocOrIndexPage(rawText),
                             ftsHit = ftsHit,
+                            definitionHeadingHit = defHeadingHit && !apparatus,
+                            definitionSentenceHit = defSentenceHit && !apparatus,
+                            isChapterApparatus = apparatus,
                         )
                     }
                 }
@@ -1704,6 +1763,8 @@ internal object CollectionQaRetriever {
             val boilerplatePenalty = if (rp.hasBoilerplate) -18.0 else 0.0
             val tocOrIndexPenalty = if (rp.isTocOrIndex) -14.0 else 0.0
             val ftsBonus = if (rp.ftsHit) 1.0 else 0.0
+            val definitionBonus = (if (rp.definitionHeadingHit) 5.0 else 0.0) + (if (rp.definitionSentenceHit) 3.0 else 0.0)
+            val apparatusPenalty = if (rp.isChapterApparatus) -6.0 else 0.0
             val authorityBoost = when (rp.mat.authorityRank) {
                 1 -> 1.4
                 2 -> 0.9
@@ -1716,7 +1777,7 @@ internal object CollectionQaRetriever {
             val titlePreferredBoost = if (rp.mat.bookId in queryProfile.titlePreferredBookIds) 1.5 else 0.0
 
             val total = bm25Score + coverageBonus + headingBonus + phraseBonus + coOccurBonus + defBonus +
-                boilerplatePenalty + tocOrIndexPenalty + ftsBonus + authorityBoost + weekBoost + roleBoost +
+                boilerplatePenalty + tocOrIndexPenalty + ftsBonus + definitionBonus + apparatusPenalty + authorityBoost + weekBoost + roleBoost +
                 currentBookBoost + titlePreferredBoost
             if (rp.hasBoilerplate && total <= 0.0) continue
 

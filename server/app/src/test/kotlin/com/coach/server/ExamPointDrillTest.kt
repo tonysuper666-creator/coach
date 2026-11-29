@@ -1018,6 +1018,26 @@ class ExamPointDrillTest {
         }.toString()
     }
 
+    @Test
+    fun retryAttemptChangesBatchKeyWithoutAffectingDefaultKey() = runBlocking {
+        val gen = script(haiku) { choicesJson(listOf("c1" to "A", "c2" to "B", "c3" to "C")) }
+        val check = script(gpt) { votes(listOf("c1" to "A", "c2" to "B", "c3" to "C")) }
+        val pipeline = ExamPointDrillPipeline(gen, check)
+        val base = input(choiceOnly = true)
+
+        pipeline.generate(base)
+        pipeline.generate(kotlinx.serialization.json.JsonObject(base + ("retryAttempt" to JsonPrimitive(0))))
+        pipeline.generate(kotlinx.serialization.json.JsonObject(base + ("retryAttempt" to JsonPrimitive(1))))
+        pipeline.generate(kotlinx.serialization.json.JsonObject(base + ("retryAttempt" to JsonPrimitive(2))))
+
+        assertEquals(4, gen.keys.size)
+        assertEquals(gen.keys[0], gen.keys[1], "retryAttempt=0 must preserve the exact default batch key")
+        assertTrue(gen.keys[2].contains("-r1-"), "retryAttempt=1 must suffix batch key: ${gen.keys[2]}")
+        assertTrue(gen.keys[3].contains("-r2-"), "retryAttempt=2 must suffix batch key: ${gen.keys[3]}")
+        assertFalse(gen.keys[0] == gen.keys[2])
+        assertFalse(gen.keys[2] == gen.keys[3])
+    }
+
     private fun votes(
         letters: List<Pair<String, String>>,
         bookId: String = "tb",

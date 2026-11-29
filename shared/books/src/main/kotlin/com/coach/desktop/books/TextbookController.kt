@@ -21,6 +21,8 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.nio.file.Path
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
@@ -81,6 +83,10 @@ internal data class LibraryUi(
     val courseBusy: Boolean = false,
     /** 并行批量为考点出题时的实时进度，支持中途关闭重开后接着出。 */
     val examDrillProgress: ExamDrillProgress? = null,
+    /** 正在单独补题/重试的考点 ID 集合，防止重复点击并展示行内进行态。 */
+    val activeExamDrillTopicIds: Set<String> = emptySet(),
+    /** 单个考点未落盘的瞬时出题失败原因（如未配对/离线/权限限制）。 */
+    val examDrillPointErrors: Map<String, String> = emptyMap(),
     /** 当前打开的书单 ID（从书单进入阅读器时保留上下文，返回时回到该书单页）。 */
     val activeBooklistId: String? = null,
     /** 书单后台正在执行两阶段共同主题对齐时为 true。 */
@@ -131,6 +137,7 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
     private val indexingControls = ConcurrentHashMap<String, BookImportControl>()
     private val indexingJobs = ConcurrentHashMap<String, Job>()
     private val activeExamDrillCourses = ConcurrentHashMap.newKeySet<String>()
+    private val activeExamDrillTopics = ConcurrentHashMap.newKeySet<String>()
     private val examDrillSaveLock = Mutex()
 
     init {
@@ -2062,18 +2069,20 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
             }
             val pack = CourseAutoAligner.buildOfflineTopicPack(detail, topic, pagesByBook)
             val hash = topic.packSourcesHash.orEmpty()
-            library.withCourseDatabase { db ->
-                CourseStore.saveTopicPack(db, topic.topicId, pack, hash)
-                CourseStore.saveActiveAnchor(
-                    db,
-                    CourseActiveAnchor(
-                        courseId = courseId,
-                        topicId = topic.topicId,
-                        bookId = targetSource.bookId,
-                        page = targetPage,
-                        companionOpen = true,
-                    ),
-                )
+            examDrillSaveLock.withLock {
+                library.withCourseDatabase { db ->
+                    CourseStore.saveTopicPackPreservingDrill(db, topic.topicId, pack, hash)
+                    CourseStore.saveActiveAnchor(
+                        db,
+                        CourseActiveAnchor(
+                            courseId = courseId,
+                            topicId = topic.topicId,
+                            bookId = targetSource.bookId,
+                            page = targetPage,
+                            companionOpen = true,
+                        ),
+                    )
+                }
             }
             detail = library.withCourseDatabase { db -> CourseStore.loadCourseDetail(db, courseId, library.clock) }
         } else {
@@ -2768,16 +2777,20 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
                 }
             }
         }
-        val merged = ExamPointDrillLocal.preserve(
-            pack ?: CourseAutoAligner.buildOfflineTopicPack(detail, topic, pagesByBook),
-            topic.pack,
-        )
-        val resolved = merged.drill?.let { merged.copy(drill = ExamPointDrillLocal.verify(it, pagesByBook)) } ?: merged
-        library.withCourseDatabase { db ->
-            CourseStore.saveTopicPack(db, topicId, resolved, topic.packSourcesHash.orEmpty())
+        val candidate = (pack ?: CourseAutoAligner.buildOfflineTopicPack(detail, topic, pagesByBook)).let { p ->
+            p.drill?.let { p.copy(drill = ExamPointDrillLocal.verify(it, pagesByBook)) } ?: p
+        }
+        examDrillSaveLock.withLock {
+            library.withCourseDatabase { db ->
+                CourseStore.saveTopicPackPreservingDrill(db, topicId, candidate, topic.packSourcesHash.orEmpty())
+            }
         }
         val refreshed = library.courseDetail(courseId)
-        mutable.update { it.copy(activeCourseDetail = refreshed) }
+        mutable.update { cur ->
+            if (cur.activeCourseId == courseId || cur.activeCourseDetail?.courseId == courseId) {
+                cur.copy(activeCourseDetail = refreshed)
+            } else cur
+        }
     }
 
     suspend fun generateExamPointDrills(
@@ -2802,7 +2815,7 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
                 mutable.update { it.copy(courseNotice = "这门课还没有可出题的考点。") }
                 return
             }
-            val (alreadyDone, pending) = points.partition { ExamPointDrillLocal.isCompleted(it) }
+            val (alreadyDone, pending) = points.partition { ExamPointDrillLocal.isCompleted(it) || it.topicId in activeExamDrillTopics }
             if (pending.isEmpty()) {
                 val summary = ExamPointDrillLocal.report(points).summary()
                 mutable.update {
@@ -2884,26 +2897,32 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
                                 }
                                 val body = reply.body
                                 if (body == null) {
-                                    lastError.set(reply.error ?: "出题没有返回")
+                                    val errMsg = reply.error ?: "出题没有返回"
+                                    lastError.set(errMsg)
                                     failedCount.incrementAndGet()
+                                    persistPointDrillFailureIfEmpty(detail, point, pointPages, errMsg, nextAttempt = point.pack?.drill?.retryCount ?: 0)
                                     return@withPermit
                                 }
                                 val decoded = ExamPointDrillLocal.decode(body)
                                 if (decoded == null) {
-                                    lastError.set("出题结果无法读取")
+                                    val errMsg = "出题结果无法读取"
+                                    lastError.set(errMsg)
                                     failedCount.incrementAndGet()
+                                    persistPointDrillFailureIfEmpty(detail, point, pointPages, errMsg, nextAttempt = point.pack?.drill?.retryCount ?: 0)
                                     return@withPermit
                                 }
-                                val verified = ExamPointDrillLocal.verify(decoded, pointPages)
-                                val base = point.pack ?: CourseAutoAligner.buildOfflineTopicPack(detail, point, pointPages)
+                                val verified = ExamPointDrillLocal.verify(decoded, pointPages).copy(lastError = null)
+                                val fallbackPack = point.pack ?: CourseAutoAligner.buildOfflineTopicPack(detail, point, pointPages)
                                 examDrillSaveLock.withLock {
                                     library.withCourseDatabase { db ->
-                                        CourseStore.saveTopicPack(
+                                        CourseStore.saveTopicDrillPreservingPack(
                                             db,
                                             point.topicId,
-                                            base.copy(drill = verified),
+                                            fallbackPack,
                                             point.packSourcesHash.orEmpty(),
-                                        )
+                                        ) { latestDrill ->
+                                            ExamPointDrillLocal.mergePreservingExistingQuestions(verified, latestDrill)
+                                        }
                                     }
                                 }
                                 val doneNow = completedCount.incrementAndGet()
@@ -2969,6 +2988,239 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
                 if (p != null && p.courseId == courseId && p.running) {
                     cur.copy(examDrillProgress = p.copy(inFlight = 0, running = false))
                 } else cur
+            }
+        }
+    }
+
+    /**
+     * Generates or retries verified questions for a single exam point without altering any other point's
+     * questions, citations, or schedule. Existing verified questions on this point never decrease.
+     */
+    suspend fun generateExamPointDrill(
+        courseId: String,
+        topicId: String,
+        explainer: BookExplainer?,
+    ) {
+        if (courseId in activeExamDrillCourses) {
+            mutable.update { it.copy(courseNotice = "当前课程正在批量出题，请稍候。") }
+            return
+        }
+        if (!activeExamDrillTopics.add(topicId)) return
+        val hadTransientError = topicId in mutable.value.examDrillPointErrors
+        mutable.update { cur ->
+            cur.copy(
+                activeExamDrillTopicIds = cur.activeExamDrillTopicIds + topicId,
+                examDrillPointErrors = cur.examDrillPointErrors - topicId,
+            )
+        }
+        try {
+            if (explainer == null) {
+                val msg = "出题需要联网，请先配对学习服务。"
+                mutable.update { cur ->
+                    cur.copy(
+                        examDrillPointErrors = cur.examDrillPointErrors + (topicId to msg),
+                        courseNotice = msg,
+                    )
+                }
+                return
+            }
+            runCatching { explainer.load() }
+            if (explainer.identity == null) {
+                val msg = "出题需要联网，请先配对学习服务。"
+                mutable.update { cur ->
+                    cur.copy(
+                        examDrillPointErrors = cur.examDrillPointErrors + (topicId to msg),
+                        courseNotice = msg,
+                    )
+                }
+                return
+            }
+            val detail = withContext(Dispatchers.IO) { library.courseDetail(courseId) }
+            val point = detail.examinableTopics.firstOrNull {
+                it.topicId == topicId && it.weekLabel == CourseExamPoints.LABEL && it.sources.isNotEmpty()
+            }
+            if (point == null) {
+                mutable.update { it.copy(courseNotice = "这个考点暂无可用材料，请先读这一节。") }
+                return
+            }
+            val existingDrill = point.pack?.drill
+            val hasExistingQuestions = existingDrill != null && (existingDrill.choices.isNotEmpty() || existingDrill.essay != null)
+            val isRetry = existingDrill != null || point.hasUnreadableLegacyPack || point.pack?.drillHistoryUnknown == true || hadTransientError
+            val nextAttempt = if (isRetry) (existingDrill?.retryCount ?: 0) + 1 else 0
+
+            val bookIds = point.sources.map { it.bookId }.distinct()
+            val textbookBookIds = detail.materials
+                .filter { it.role == CourseMaterialRole.CORE_TEXTBOOK }
+                .map { it.bookId }
+                .toSet()
+            val (pointPages, chapterStartPagesByBook) = withContext(Dispatchers.IO) {
+                library.withCourseDatabase { db ->
+                    val pages = bookIds.associateWith { bookId ->
+                        CourseStore.loadPagesForBook(db, bookId, maxPages = Int.MAX_VALUE)
+                    }
+                    val chapterStarts = bookIds.filter { it in textbookBookIds }.associateWith { bookId ->
+                        val structure = BookStructureStore.loadStructure(db, bookId, pages[bookId].orEmpty())
+                        structure?.tocNodes
+                            ?.filter { it.kind == TocNodeKind.CHAPTER }
+                            ?.map { it.startPage }
+                            ?.toSet()
+                            .orEmpty()
+                    }
+                    pages to chapterStarts
+                }
+            }
+            val baseRequest = CourseAutoAligner.buildTopicPackRequest(
+                detail,
+                point,
+                pointPages,
+                chapterStartPagesByBook,
+            )
+            val request = if (nextAttempt > 0) {
+                JsonObject(baseRequest + ("retryAttempt" to JsonPrimitive(nextAttempt)))
+            } else {
+                baseRequest
+            }
+
+            suspend fun recordFailure(errMsg: String, persistFailure: Boolean) {
+                if (!hasExistingQuestions && persistFailure) {
+                    persistPointDrillFailureIfEmpty(detail, point, pointPages, errMsg, nextAttempt)
+                    val refreshed = withContext(Dispatchers.IO) { library.courseDetail(courseId) }
+                    mutable.update { cur ->
+                        cur.copy(
+                            activeCourseDetail = if (cur.activeCourseId == courseId || cur.activeCourseDetail?.courseId == courseId) refreshed else cur.activeCourseDetail,
+                            examDrillPointErrors = cur.examDrillPointErrors - topicId,
+                            courseNotice = "「${point.title}」出题失败：$errMsg",
+                        )
+                    }
+                } else {
+                    mutable.update { cur ->
+                        cur.copy(
+                            examDrillPointErrors = if (hasExistingQuestions) cur.examDrillPointErrors - topicId else cur.examDrillPointErrors + (topicId to errMsg),
+                            courseNotice = if (hasExistingQuestions) {
+                                "「${point.title}」出题失败：$errMsg，已保留原有题目。"
+                            } else {
+                                "「${point.title}」：$errMsg"
+                            },
+                        )
+                    }
+                }
+            }
+
+            val reply = try {
+                explainer.examPointDrill(request)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                recordFailure(error.message?.takeIf { it.isNotBlank() } ?: "出题调用失败", persistFailure = true)
+                return
+            }
+
+            if (reply.code == "owner_only") {
+                recordFailure(reply.error ?: "考点出题只在自己的电脑上做。", persistFailure = false)
+                return
+            }
+            val body = reply.body
+            if (body == null) {
+                recordFailure(reply.error ?: "出题没有返回", persistFailure = true)
+                return
+            }
+            val decoded = ExamPointDrillLocal.decode(body)
+            if (decoded == null) {
+                recordFailure("出题结果无法读取", persistFailure = true)
+                return
+            }
+            val verified = ExamPointDrillLocal.verify(decoded, pointPages).copy(
+                lastError = null,
+                retryCount = nextAttempt,
+            )
+            val fallbackPack = point.pack ?: CourseAutoAligner.buildOfflineTopicPack(detail, point, pointPages)
+            val merged = examDrillSaveLock.withLock {
+                withContext(Dispatchers.IO) {
+                    library.withCourseDatabase { db ->
+                        CourseStore.saveTopicDrillPreservingPack(
+                            db,
+                            point.topicId,
+                            fallbackPack,
+                            point.packSourcesHash.orEmpty(),
+                        ) { latestDrill ->
+                            ExamPointDrillLocal.mergePreservingExistingQuestions(verified, latestDrill)
+                        }
+                    }
+                }
+            } ?: verified
+            val refreshed = withContext(Dispatchers.IO) { library.courseDetail(courseId) }
+            val refreshedPoints = refreshed.examinableTopics.filter {
+                it.weekLabel == CourseExamPoints.LABEL && it.sources.isNotEmpty()
+            }
+            val doneNow = refreshedPoints.count { ExamPointDrillLocal.isCompleted(it) }
+            val notice = when {
+                merged.choices.isNotEmpty() -> {
+                    val essayNote = if (merged.essay != null) "、1 份论述提纲" else ""
+                    "「${point.title}」已通过独立核对：${merged.choices.size} 道单选$essayNote。"
+                }
+                merged.essay != null -> "「${point.title}」已通过独立核对：1 份论述提纲。"
+                else -> "「${point.title}」无题通过核对：${merged.emptyReason ?: "请先读这一节，可稍后重试"}。"
+            }
+            mutable.update { cur ->
+                val updatedProgress = cur.examDrillProgress?.let { p ->
+                    if (p.courseId == courseId && !p.running) {
+                        p.copy(completed = doneNow, total = refreshedPoints.size)
+                    } else p
+                }
+                cur.copy(
+                    activeCourseDetail = if (cur.activeCourseId == courseId || cur.activeCourseDetail?.courseId == courseId) refreshed else cur.activeCourseDetail,
+                    examDrillProgress = updatedProgress,
+                    examDrillPointErrors = cur.examDrillPointErrors - topicId,
+                    courseNotice = notice,
+                )
+            }
+        } finally {
+            activeExamDrillTopics.remove(topicId)
+            mutable.update { cur ->
+                cur.copy(activeExamDrillTopicIds = cur.activeExamDrillTopicIds - topicId)
+            }
+        }
+    }
+
+    private suspend fun persistPointDrillFailureIfEmpty(
+        detail: CourseDetailSnapshot,
+        point: CourseTopicEntry,
+        pointPages: Map<String, List<BookPage>>,
+        errorMessage: String,
+        nextAttempt: Int,
+    ) {
+        val fallbackPack = point.pack ?: CourseAutoAligner.buildOfflineTopicPack(detail, point, pointPages)
+        examDrillSaveLock.withLock {
+            withContext(Dispatchers.IO) {
+                library.withCourseDatabase { db ->
+                    CourseStore.saveTopicDrillPreservingPack(
+                        db,
+                        point.topicId,
+                        fallbackPack,
+                        point.packSourcesHash.orEmpty(),
+                    ) { latestDrill ->
+                        if (latestDrill != null && (latestDrill.choices.isNotEmpty() || latestDrill.essay != null)) {
+                            null
+                        } else {
+                            ExamPointDrill(
+                                choices = emptyList(),
+                                essay = null,
+                                missingChoices = latestDrill?.missingChoices ?: 3,
+                                essayMissing = latestDrill?.essayMissing ?: false,
+                                discards = latestDrill?.discards.orEmpty(),
+                                checked = latestDrill?.checked ?: 0,
+                                agreed = latestDrill?.agreed ?: 0,
+                                emptyReason = latestDrill?.emptyReason,
+                                generatorModel = latestDrill?.generatorModel.orEmpty(),
+                                checkerModel = latestDrill?.checkerModel.orEmpty(),
+                                generationVersion = 2,
+                                missingBooks = latestDrill?.missingBooks.orEmpty(),
+                                lastError = errorMessage,
+                                retryCount = nextAttempt,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

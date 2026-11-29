@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,6 +36,9 @@ internal fun CourseExamPointMap(
     onPractice: (CourseTopicEntry) -> Unit,
     onGenerateExamDrills: (() -> Unit)? = null,
     drillProgress: ExamDrillProgress? = null,
+    onGenerateExamPointDrill: ((CourseTopicEntry) -> Unit)? = null,
+    activeDrillTopicIds: Set<String> = emptySet(),
+    pointDrillErrors: Map<String, String> = emptyMap(),
 ) {
     val mastery = detail.countdownPlan?.rankedTopics.orEmpty().filter { it.hasPracticeEvidence }
         .associate { it.topicId to (it.pMastery * it.projectedRetrievability).coerceIn(0.0, 1.0) }
@@ -88,6 +92,8 @@ internal fun CourseExamPointMap(
                 else -> "较熟练"
             }
             val weak = value != null && value < 0.45
+            val display = ExamPointDrillLocal.classifyQuestionState(point, pointDrillErrors[point.topicId])
+            val pointRunning = point.topicId in activeDrillTopicIds
             Surface(onClick = { onPractice(point) }, shape = RoundedCornerShape(8.dp),
                 color = if (weak) colors.dangerBg else colors.surface2,
                 modifier = Modifier.fillMaxWidth().testTag("exam-map-${point.topicId}")) {
@@ -99,8 +105,12 @@ internal fun CourseExamPointMap(
                         Text(point.title, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         val techniques = detail.pastPaperTechniques[point.topicId].orEmpty()
                         if (techniques.isNotEmpty()) Text(techniques.joinToString("、") { it.label }, style = MaterialTheme.typography.bodySmall)
-                        val drillLine = ExamPointDrillLocal.statusLine(point.pack?.drill)
-                        if (drillLine != null) Text(drillLine, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            display.statusText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (display.state == ExamPointQuestionState.DROPPED_OR_FAILED) colors.dangerFg else colors.fgSecondary,
+                            modifier = Modifier.testTag("exam-map-status-${point.topicId}"),
+                        )
                     }
                     if (value != null) {
                         Box(Modifier.width(80.dp).height(6.dp).clip(RoundedCornerShape(3.dp)).background(colors.borderSubtle)) {
@@ -108,6 +118,21 @@ internal fun CourseExamPointMap(
                                 .background(if (weak) colors.dangerFg else colors.successFg))
                         }
                         Text("${(value * 100).roundToInt()}%", Modifier.width(38.dp), style = MaterialTheme.typography.labelMedium)
+                    }
+                    if (display.showReadFirst) {
+                        V7TextButton(
+                            onClick = { onPractice(point) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("exam-map-read-${point.topicId}"),
+                        ) { Text("先读这一节") }
+                        if (onGenerateExamPointDrill != null && display.actionLabel != null) {
+                            V7TextButton(
+                                onClick = { onGenerateExamPointDrill(point) },
+                                enabled = !pointRunning && !isRunning,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("exam-map-generate-${point.topicId}"),
+                            ) { Text(if (pointRunning) "正在出题…" else display.actionLabel) }
+                        }
                     }
                 }
             }
@@ -124,7 +149,7 @@ internal fun CourseExamPointMap(
             }
             V7TextButton(
                 onClick = onGenerateExamDrills,
-                enabled = !isRunning,
+                enabled = !isRunning && activeDrillTopicIds.isEmpty(),
                 modifier = Modifier.testTag("exam-point-drill-generate"),
             ) { Text(buttonLabel) }
         }

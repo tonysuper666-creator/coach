@@ -1000,6 +1000,8 @@ class ExamPointDrillPipeline(
         val techniques = (input["examTechniques"] as? JsonArray).orEmpty()
             .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
         val essayWanted = ExamPointDrillGate.essayEligible(input.str("examFormat"), techniques)
+        val retryAttempt = input.int("retryAttempt").coerceAtLeast(0)
+        val retrySuffix = if (retryAttempt > 0) "-r$retryAttempt" else ""
         val blocks = readBlocks(input)
         val prep = ExamPointDrillGate.prepareWithReport(blocks)
         if (prep.blocks.isEmpty()) {
@@ -1028,6 +1030,7 @@ class ExamPointDrillPipeline(
                 prepared = prep.blocks,
                 filteredBooks = prep.filteredBooks,
                 fanOutBookIds = fanOutBookIds,
+                retrySuffix = retrySuffix,
             ).toJson()
         }
         val single = generateSingleSlice(
@@ -1036,7 +1039,7 @@ class ExamPointDrillPipeline(
             requireChinese = requireChinese,
             essayWanted = essayWanted,
             prepared = prep.blocks,
-            batchKeySuffix = "",
+            batchKeySuffix = retrySuffix,
             multiBook = null,
         )
         if (prep.filteredBooks.isEmpty()) return single.toJson()
@@ -1064,6 +1067,7 @@ class ExamPointDrillPipeline(
         prepared: List<CourseMaterialTextBlock>,
         filteredBooks: List<ExamPointBookCoverage>,
         fanOutBookIds: List<String>,
+        retrySuffix: String = "",
     ): ExamPointAdmission {
         val perBookMax = if (fanOutBookIds.size <= 2) 3 else 2
         val semaphore = Semaphore(6)
@@ -1081,7 +1085,7 @@ class ExamPointDrillPipeline(
                                 requireChinese = requireChinese,
                                 essayWanted = essayWanted && index == 0,
                                 prepared = bookBlocks,
-                                batchKeySuffix = "-b-$bookHash",
+                                batchKeySuffix = "-b-$bookHash$retrySuffix",
                                 multiBook = MultiBookSliceContext(bid, bookTitle, perBookMax),
                             )
                             BookSliceOutcome.Completed(bid, bookTitle, admission)

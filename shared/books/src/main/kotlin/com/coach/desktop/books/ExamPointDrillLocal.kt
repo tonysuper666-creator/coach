@@ -55,6 +55,28 @@ internal data class ExamPointDrill(
     val checkerModel: String = "",
     val generationVersion: Int = 1,
     val missingBooks: List<ExamPointMissingBookLocal> = emptyList(),
+    val lastError: String? = null,
+    val retryCount: Int = 0,
+)
+
+internal enum class ExamPointQuestionState {
+    /** 已有通过独立核对的可练题（单选或论述提纲）。 */
+    HAS_QUESTIONS,
+    /** 从未为该考点生成过题。 */
+    NEVER_GENERATED,
+    /** 生成后无题通过核对、材料不可出题，或出题调用失败。 */
+    DROPPED_OR_FAILED,
+    /** 旧数据缺少状态字段或无法判断原因，统一显示「暂无题」。 */
+    UNKNOWN_LEGACY,
+}
+
+internal data class ExamPointQuestionDisplay(
+    val state: ExamPointQuestionState,
+    val statusText: String,
+    val actionLabel: String?,
+    val showReadFirst: Boolean,
+    val verifiedChoiceCount: Int,
+    val hasVerifiedEssay: Boolean,
 )
 
 internal data class ExamPointDrillReport(
@@ -112,13 +134,155 @@ internal object ExamPointDrillLocal {
         if (!point.packSourcesHash.isNullOrBlank() && pack.generatedFromHash.isNotBlank() &&
             pack.generatedFromHash != point.packSourcesHash
         ) return false
+        // A point whose last request failed without any verified questions stays pending for retry/resume.
+        if (drill.choices.isEmpty() && drill.essay == null && !drill.lastError.isNullOrBlank()) return false
         // Re-run old zero-choice batches once with the bounded context and format repair.
         if (drill.generationVersion < 2 && drill.choices.isEmpty() && drill.essay == null) return false
         return drill.choices.isNotEmpty() || !drill.emptyReason.isNullOrBlank() || drill.checked > 0 || drill.discards.isNotEmpty()
     }
 
-    fun preserve(next: CourseTopicPack, previous: CourseTopicPack?): CourseTopicPack =
-        if (next.drill == null && previous?.drill != null) next.copy(drill = previous.drill) else next
+    fun classifyQuestionState(
+        point: CourseTopicEntry,
+        transientError: String? = null,
+    ): ExamPointQuestionDisplay {
+        val drill = point.pack?.drill
+        if (drill != null && (drill.choices.isNotEmpty() || drill.essay != null)) {
+            val choicePart = when {
+                drill.choices.isNotEmpty() && drill.missingChoices > 0 -> "${drill.choices.size} 道单选 · 缺 ${drill.missingChoices} 题"
+                drill.choices.isNotEmpty() -> "${drill.choices.size} 道单选"
+                drill.missingChoices > 0 -> "缺 ${drill.missingChoices} 道单选"
+                else -> null
+            }
+            val essayPart = when {
+                drill.essay != null -> "有论述提纲"
+                drill.essayMissing -> "论述提纲未通过核对"
+                else -> null
+            }
+            val missingBookPart = missingBooksSummary(drill.missingBooks)
+            val statusText = listOfNotNull(choicePart, essayPart, missingBookPart).joinToString(" · ")
+            return ExamPointQuestionDisplay(
+                state = ExamPointQuestionState.HAS_QUESTIONS,
+                statusText = statusText,
+                actionLabel = null,
+                showReadFirst = false,
+                verifiedChoiceCount = drill.choices.size,
+                hasVerifiedEssay = drill.essay != null,
+            )
+        }
+        val errorText = transientError?.trim()?.takeIf { it.isNotEmpty() }
+            ?: drill?.lastError?.trim()?.takeIf { it.isNotEmpty() }
+        if (errorText != null) {
+            val statusText = if (errorText.startsWith("出题失败")) errorText else "出题失败：$errorText"
+            return ExamPointQuestionDisplay(
+                state = ExamPointQuestionState.DROPPED_OR_FAILED,
+                statusText = statusText,
+                actionLabel = "重试出题",
+                showReadFirst = true,
+                verifiedChoiceCount = 0,
+                hasVerifiedEssay = false,
+            )
+        }
+        if (drill != null) {
+            val attempted = drill.checked > 0 ||
+                drill.discards.isNotEmpty() ||
+                !drill.emptyReason.isNullOrBlank() ||
+                drill.missingBooks.isNotEmpty() ||
+                drill.essayMissing
+            if (attempted) {
+                val reason = drill.emptyReason?.trim()?.takeIf { it.isNotEmpty() }
+                val main = when {
+                    reason != null && ("核对" in reason || "拒掉" in reason || "丢" in reason) -> reason
+                    reason != null && drill.checked > 0 -> "核对未通过：$reason"
+                    reason != null -> "出题未通过：$reason"
+                    drill.checked > 0 -> "题被核对丢掉，无可用题"
+                    drill.discards.isNotEmpty() -> "出题未通过核对，无可用题"
+                    drill.missingBooks.isNotEmpty() -> "出题未通过"
+                    else -> "出题未通过，无可用题"
+                }
+                val missingBookPart = missingBooksSummary(drill.missingBooks)
+                    ?.takeIf { summary -> reason == null || !reason.contains(drill.missingBooks.first().bookTitle) }
+                return ExamPointQuestionDisplay(
+                    state = ExamPointQuestionState.DROPPED_OR_FAILED,
+                    statusText = listOfNotNull(main, missingBookPart).joinToString(" · "),
+                    actionLabel = "重试出题",
+                    showReadFirst = true,
+                    verifiedChoiceCount = 0,
+                    hasVerifiedEssay = false,
+                )
+            }
+            // A drill object exists with zero questions and zero audit metadata: legacy/indeterminate record.
+            return ExamPointQuestionDisplay(
+                state = ExamPointQuestionState.UNKNOWN_LEGACY,
+                statusText = "暂无题",
+                actionLabel = "生成题目",
+                showReadFirst = true,
+                verifiedChoiceCount = 0,
+                hasVerifiedEssay = false,
+            )
+        }
+        if (point.hasUnreadableLegacyPack || point.pack?.drillHistoryUnknown == true) {
+            return ExamPointQuestionDisplay(
+                state = ExamPointQuestionState.UNKNOWN_LEGACY,
+                statusText = "暂无题",
+                actionLabel = "生成题目",
+                showReadFirst = true,
+                verifiedChoiceCount = 0,
+                hasVerifiedEssay = false,
+            )
+        }
+        return ExamPointQuestionDisplay(
+            state = ExamPointQuestionState.NEVER_GENERATED,
+            statusText = "还没出题",
+            actionLabel = "生成题目",
+            showReadFirst = true,
+            verifiedChoiceCount = 0,
+            hasVerifiedEssay = false,
+        )
+    }
+
+    /**
+     * Merges a newly verified drill with an existing drill so verified questions never decrease.
+     */
+    fun mergePreservingExistingQuestions(
+        incoming: ExamPointDrill,
+        existing: ExamPointDrill?,
+    ): ExamPointDrill {
+        if (existing == null || (existing.choices.isEmpty() && existing.essay == null)) {
+            return incoming
+        }
+        val keepExistingChoices = incoming.choices.size < existing.choices.size
+        val keptChoices = if (keepExistingChoices) existing.choices else incoming.choices
+        val keptEssay = incoming.essay ?: existing.essay
+        val keptEssayMissing = if (keptEssay != null) false else incoming.essayMissing
+        val keptMissingChoices = if (keepExistingChoices) {
+            (3 - keptChoices.size).coerceAtLeast(0)
+        } else {
+            incoming.missingChoices
+        }
+        val hasAnyQuestion = keptChoices.isNotEmpty() || keptEssay != null
+        return incoming.copy(
+            choices = keptChoices,
+            essay = keptEssay,
+            missingChoices = keptMissingChoices,
+            essayMissing = keptEssayMissing,
+            discards = if (keepExistingChoices) existing.discards else incoming.discards,
+            checked = if (keepExistingChoices) maxOf(existing.checked, incoming.checked) else incoming.checked,
+            agreed = if (keepExistingChoices) maxOf(existing.agreed, incoming.agreed) else incoming.agreed,
+            emptyReason = if (hasAnyQuestion) null else incoming.emptyReason,
+            lastError = if (hasAnyQuestion) null else incoming.lastError,
+            retryCount = maxOf(existing.retryCount, incoming.retryCount),
+        )
+    }
+
+    fun preserve(next: CourseTopicPack, previous: CourseTopicPack?): CourseTopicPack {
+        val mergedDrill = when {
+            next.drill != null && previous?.drill != null -> mergePreservingExistingQuestions(next.drill, previous.drill)
+            next.drill != null -> next.drill
+            else -> previous?.drill
+        }
+        val preserveUnknown = mergedDrill == null && (next.drillHistoryUnknown || previous?.drillHistoryUnknown == true)
+        return next.copy(drill = mergedDrill, drillHistoryUnknown = preserveUnknown)
+    }
 
     fun verify(drill: ExamPointDrill, pagesByBook: Map<String, List<BookPage>>): ExamPointDrill {
         var droppedChoices = 0
@@ -260,10 +424,17 @@ internal object ExamPointDrillLocal {
                 }
             })
         }
+        drill.lastError?.takeIf { it.isNotBlank() }?.let { put("lastError", it) }
+        if (drill.retryCount > 0) put("retryCount", drill.retryCount)
     }
 
     fun decode(body: JsonObject): ExamPointDrill? {
-        if (body["choices"] !is JsonArray && body["missingChoices"] == null && body["emptyReason"] == null && body["missingBooks"] !is JsonArray) return null
+        if (body["choices"] !is JsonArray &&
+            body["missingChoices"] == null &&
+            body["emptyReason"] == null &&
+            body["missingBooks"] !is JsonArray &&
+            body["lastError"] == null
+        ) return null
         val choices = (body["choices"] as? JsonArray).orEmpty().mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
             val options = (obj["options"] as? JsonArray).orEmpty().mapNotNull { optEl ->
@@ -327,6 +498,8 @@ internal object ExamPointDrillLocal {
             checkerModel = body.str("checkerModel"),
             generationVersion = body.int("generationVersion").coerceAtLeast(1),
             missingBooks = missingBooks,
+            lastError = (body["lastError"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() },
+            retryCount = body.int("retryCount").coerceAtLeast(0),
         )
     }
 

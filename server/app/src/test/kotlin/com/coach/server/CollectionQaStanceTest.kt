@@ -796,4 +796,115 @@ class CollectionQaStanceTest {
         assertEquals("书外 · 未对照原文 · 注家读法", outside.getValue("label").jsonPrimitive.content)
         assertTrue(outside.getValue("text").jsonPrimitive.content.contains("鸟数飞也"))
     }
+
+    @Test
+    fun fencedJsonWithSurroundingProseStripsFencesBeforeSchemaValidation() = runBlocking {
+        val lunyuPage = "學而時習之，不亦說乎？"
+        val classicBooks = buildJsonArray {
+            add(buildJsonObject {
+                put("bookId", "book-lunyu")
+                put("title", "論語")
+                put("defaultStance", "classic")
+                put("guards", JsonArray(emptyList()))
+            })
+        }
+        var calls = 0
+        val transport = object : CollectionQaTransport {
+            override suspend fun ask(systemPrompt: String, userPrompt: String, friend: String?, device: String?, maxTokens: Int): CollectionQaTransportReply {
+                calls++
+                val fenced = """
+                    下面是按要求整理后的回答：
+                    ```json
+                    {"paragraphs":[{"layer":"outside","bookId":"book-lunyu","kind":"注家读法","text":"朱熹把「習」解释为「鸟数飞也」，比喻学而复习至纯熟。"}],"boundary":null}
+                    ```
+                    备注：{格式校验通过后可直接显示}
+                """.trimIndent()
+                return CollectionQaTransportReply(fenced, "stub", 10, 10, 1, 2)
+            }
+        }
+        val req = buildJsonObject {
+            put("collectionId", "__virtual_read_library__")
+            put("collectionKind", "BOOKLIST")
+            put("stance", "classic")
+            put("question", "在《論語》（學而時習之）里，朱熹怎么解释「習」？")
+            put("bookStances", classicBooks)
+            put("blocks", buildJsonArray {
+                add(buildJsonObject {
+                    put("blockId", "B1"); put("bookId", "book-lunyu"); put("docLabel", "論語"); put("page", 1); put("text", lunyuPage)
+                })
+            })
+        }
+        val res = CollectionQaService(transport).ask(req)
+        assertEquals(1, calls)
+        assertFalse(res.getValue("insufficientEvidence").jsonPrimitive.boolean)
+        assertTrue(res.getValue("gate").jsonObject.getValue("rejects").jsonArray.isEmpty())
+        val layer = res.getValue("layers").jsonArray.single().jsonObject
+        assertEquals("outside", layer.getValue("layer").jsonPrimitive.content)
+        assertEquals("书外 · 未对照原文 · 注家读法", layer.getValue("label").jsonPrimitive.content)
+    }
+
+    @Test
+    fun truncatedJsonAndSchemaViolationsProvideSpecificRetryDiagnostics() = runBlocking {
+        val lunyuPage = "學而時習之，不亦說乎？"
+        val classicBooks = buildJsonArray {
+            add(buildJsonObject {
+                put("bookId", "book-lunyu")
+                put("title", "論語")
+                put("defaultStance", "classic")
+                put("guards", JsonArray(emptyList()))
+            })
+        }
+        // Case 1: Truncated JSON inside a code fence -> retry prompt names JSON_TRUNCATED
+        var retryPromptTrunc = ""
+        val truncTransport = object : CollectionQaTransport {
+            var call = 0
+            override suspend fun ask(systemPrompt: String, userPrompt: String, friend: String?, device: String?, maxTokens: Int): CollectionQaTransportReply {
+                call++
+                if (call == 2) retryPromptTrunc = userPrompt
+                val payload = if (call == 1) {
+                    "```json\n{\"paragraphs\":[{\"layer\":\"outside\",\"kind\":\"注家读法\",\"text\":\"朱熹把「習」"
+                } else {
+                    """{"paragraphs":[{"layer":"outside","bookId":"book-lunyu","kind":"注家读法","text":"朱熹把「習」解释为「鸟数飞也」。"}],"boundary":null}"""
+                }
+                return CollectionQaTransportReply(payload, "stub", 10, 10, 1, 2)
+            }
+        }
+        val req = buildJsonObject {
+            put("collectionId", "__virtual_read_library__")
+            put("collectionKind", "BOOKLIST")
+            put("stance", "classic")
+            put("question", "在《論語》（學而時習之）里，朱熹怎么解释「習」？")
+            put("bookStances", classicBooks)
+            put("blocks", buildJsonArray {
+                add(buildJsonObject {
+                    put("blockId", "B1"); put("bookId", "book-lunyu"); put("docLabel", "論語"); put("page", 1); put("text", lunyuPage)
+                })
+            })
+        }
+        val res1 = CollectionQaService(truncTransport).ask(req)
+        assertFalse(res1.getValue("insufficientEvidence").jsonPrimitive.boolean)
+        assertTrue(retryPromptTrunc.contains("JSON_TRUNCATED"))
+        assertEquals(listOf("JSON"), res1.getValue("gate").jsonObject.getValue("rejects").jsonArray.map { it.jsonPrimitive.content })
+
+        // Case 2: Schema violation (outside paragraph missing 'text', has disallowed key 'commentator') -> retry prompt names field
+        var retryPromptSchema = ""
+        val schemaTransport = object : CollectionQaTransport {
+            var call = 0
+            override suspend fun ask(systemPrompt: String, userPrompt: String, friend: String?, device: String?, maxTokens: Int): CollectionQaTransportReply {
+                call++
+                if (call == 2) retryPromptSchema = userPrompt
+                val payload = if (call == 1) {
+                    """{"paragraphs":[{"layer":"outside","kind":"注家读法","commentator":"朱熹","text":"朱熹释習。"}],"boundary":null}"""
+                } else {
+                    """{"paragraphs":[{"layer":"outside","bookId":"book-lunyu","kind":"注家读法","text":"朱熹释「習」为「鸟数飞也」。"}],"boundary":null}"""
+                }
+                return CollectionQaTransportReply(payload, "stub", 10, 10, 1, 2)
+            }
+        }
+        val res2 = CollectionQaService(schemaTransport).ask(req)
+        assertFalse(res2.getValue("insufficientEvidence").jsonPrimitive.boolean)
+        assertTrue(retryPromptSchema.contains("SCHEMA_PARA_DISALLOWED_KEYS"))
+        assertTrue(retryPromptSchema.contains("commentator"))
+        assertEquals(listOf("PARAGRAPH_FIELDS"), res2.getValue("gate").jsonObject.getValue("rejects").jsonArray.map { it.jsonPrimitive.content })
+    }
 }

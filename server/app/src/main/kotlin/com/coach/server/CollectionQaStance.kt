@@ -225,14 +225,185 @@ internal object CollectionQaStanceEngine {
         return systemNotice to noBookFallback
     }
 
-    private fun parseRootJsonObject(payload: String): JsonObject? {
-        val unwrapped = unwrapJsonFence(payload)
-        runCatching { json.parseToJsonElement(unwrapped) as? JsonObject }.getOrNull()?.let { return it }
-        val trimmed = unwrapped.trim()
-        val start = trimmed.indexOf('{')
-        val end = trimmed.lastIndexOf('}')
-        if (start < 0 || end <= start) return null
-        return runCatching { json.parseToJsonElement(trimmed.substring(start, end + 1)) as? JsonObject }.getOrNull()
+    private data class JsonParseResult(
+        val root: JsonObject?,
+        val category: String,
+        val repairHint: String,
+    )
+
+    private val fencedCodeBlockRegex = Regex("""```(?:[a-zA-Z0-9_-]+)?[ \t]*(?:\r?\n)?([\s\S]*?)```""")
+    private val leadingFenceRegex = Regex("""^```[a-zA-Z0-9_-]*[ \t]*(?:\r?\n)?""")
+
+    internal fun stripJsonCodeFences(payload: String): String {
+        val clean = payload.trimStart('\uFEFF').trim()
+        if (clean.isEmpty()) return ""
+        val unwrapped = unwrapJsonFence(clean).trim()
+        if (!unwrapped.startsWith("```") && unwrapped != clean) {
+            return unwrapped
+        }
+        val fencedMatches = fencedCodeBlockRegex.findAll(clean).map { it.groupValues[1].trim() }.toList()
+        if (fencedMatches.isNotEmpty()) {
+            return fencedMatches.firstOrNull { "\"paragraphs\"" in it && '{' in it }
+                ?: fencedMatches.firstOrNull { '{' in it }
+                ?: fencedMatches.first()
+        }
+        if (clean.startsWith("```")) {
+            return clean.replaceFirst(leadingFenceRegex, "").removeSuffix("```").trim()
+        }
+        return clean
+    }
+
+    private fun extractBalancedJsonObject(text: String): Pair<String?, String> {
+        val firstBrace = text.indexOf('{')
+        if (firstBrace < 0) return null to "PROSE_ONLY"
+        var inString = false
+        var escape = false
+        var braceDepth = 0
+        var bracketDepth = 0
+        for (i in firstBrace until text.length) {
+            val ch = text[i]
+            if (inString) {
+                if (escape) {
+                    escape = false
+                } else if (ch == '\\') {
+                    escape = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '{' -> braceDepth++
+                '}' -> {
+                    braceDepth--
+                    if (braceDepth == 0) {
+                        return text.substring(firstBrace, i + 1) to "BALANCED"
+                    }
+                    if (braceDepth < 0) return null to "UNBALANCED"
+                }
+                '[' -> bracketDepth++
+                ']' -> bracketDepth--
+            }
+        }
+        return null to if (inString || braceDepth > 0 || bracketDepth > 0) "TRUNCATED" else "UNBALANCED"
+    }
+
+    private fun hasRawNewlineInJsonString(slice: String): Boolean {
+        var inString = false
+        var escape = false
+        for (ch in slice) {
+            if (inString) {
+                if (ch == '\n' || ch == '\r') return true
+                if (escape) {
+                    escape = false
+                } else if (ch == '\\') {
+                    escape = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+            } else if (ch == '"') {
+                inString = true
+            }
+        }
+        return false
+    }
+
+    private fun hasTrailingCommaOutsideStrings(slice: String): Boolean {
+        var inString = false
+        var escape = false
+        var lastNonSpace = '\u0000'
+        for (ch in slice) {
+            if (inString) {
+                if (escape) {
+                    escape = false
+                } else if (ch == '\\') {
+                    escape = true
+                } else if (ch == '"') {
+                    inString = false
+                    lastNonSpace = '"'
+                }
+                continue
+            }
+            when {
+                ch == '"' -> inString = true
+                ch.isWhitespace() -> Unit
+                (ch == '}' || ch == ']') && lastNonSpace == ',' -> return true
+                else -> lastNonSpace = ch
+            }
+        }
+        return false
+    }
+
+    private fun parseRootJsonObjectDiagnosed(payload: String): JsonParseResult {
+        if (payload.isBlank()) {
+            return JsonParseResult(
+                null,
+                "JSON_EMPTY",
+                "Response was empty. Output one valid JSON object starting with { and ending with }.",
+            )
+        }
+        val stripped = stripJsonCodeFences(payload)
+        if (stripped.isBlank()) {
+            return JsonParseResult(
+                null,
+                "JSON_EMPTY",
+                "Response contained an empty code block. Output one valid JSON object starting with { and ending with }.",
+            )
+        }
+        val direct = runCatching { json.parseToJsonElement(stripped) }
+        direct.getOrNull()?.let { el ->
+            return if (el is JsonObject) {
+                JsonParseResult(el, "OK", "")
+            } else {
+                JsonParseResult(null, "JSON_NOT_OBJECT", "Root JSON value must be a JSON object {...}, not an array or primitive.")
+            }
+        }
+        val (slice, shape) = extractBalancedJsonObject(stripped)
+        if (slice == null) {
+            return when (shape) {
+                "PROSE_ONLY" -> JsonParseResult(
+                    null,
+                    "JSON_PROSE_ONLY",
+                    "Response contained plain prose with no JSON object. Do not output prose or markdown fences; start directly with { and end with }.",
+                )
+                "TRUNCATED" -> JsonParseResult(
+                    null,
+                    "JSON_TRUNCATED",
+                    "Response JSON was truncated before closing '}' (or inside an unclosed string). Keep the answer concise and output the complete JSON object ending with }.",
+                )
+                else -> JsonParseResult(
+                    null,
+                    "JSON_UNBALANCED",
+                    "Response JSON had mismatched braces or brackets. Output one complete valid JSON object.",
+                )
+            }
+        }
+        val parsedSlice = runCatching { json.parseToJsonElement(slice) }
+        parsedSlice.getOrNull()?.let { el ->
+            return if (el is JsonObject) {
+                JsonParseResult(el, "OK", "")
+            } else {
+                JsonParseResult(null, "JSON_NOT_OBJECT", "Root JSON value must be a JSON object {...}.")
+            }
+        }
+        return when {
+            hasRawNewlineInJsonString(slice) -> JsonParseResult(
+                null,
+                "JSON_SYNTAX_NEWLINE",
+                "JSON string contained an unescaped line break. Keep every \"text\" and \"quote\" on one line (no raw newlines) and output valid JSON only.",
+            )
+            hasTrailingCommaOutsideStrings(slice) -> JsonParseResult(
+                null,
+                "JSON_SYNTAX_COMMA",
+                "JSON contained a trailing comma before '}' or ']'. Remove trailing commas and output strict valid JSON only.",
+            )
+            else -> JsonParseResult(
+                null,
+                "JSON_SYNTAX_QUOTES",
+                "Invalid JSON syntax (likely unescaped ASCII double quotes \" inside a string value); wrap quoted Chinese terms or commentary words in 「」 instead of \" and output strict valid JSON only.",
+            )
+        }
     }
 
     suspend fun ask(
@@ -411,9 +582,13 @@ internal object CollectionQaStanceEngine {
         )
 
         var rejectReason: RejectReason? = null
+        var rejectCategory: String? = null
+        var rejectDetail: String? = null
         val attemptRejects = mutableListOf<String>()
         fun checkAttempt(attempt: Int, text: String): VerifiedCollectionResult? {
             rejectReason = null
+            rejectCategory = null
+            rejectDetail = null
             val res = checkedPayload(
                 payload = text,
                 blocks = stanceBlocks,
@@ -424,12 +599,16 @@ internal object CollectionQaStanceEngine {
                 esotericBookIds = esotericBookIds,
                 preHighRisk = preHighRisk,
                 responseStanceWire = responseStanceWire,
-                onReject = { rejectReason = it },
+                onReject = { reason, category, detail ->
+                    rejectReason = reason
+                    rejectCategory = category
+                    rejectDetail = detail
+                },
             )
             if (res == null) {
                 val code = (rejectReason ?: RejectReason.JSON).name
                 attemptRejects += code
-                log.info("COACH collection.stance.reject attempt={} reason={}", attempt, code)
+                log.info("COACH collection.stance.reject attempt={} reason={} category={}", attempt, code, rejectCategory ?: code)
             }
             return res
         }
@@ -447,15 +626,18 @@ internal object CollectionQaStanceEngine {
         val needsCitationRetry = verified1 != null && verified1.totalBookSentences == 0 &&
             verified1.droppedSentences > 0 && verified1.outOfRange == 0
         if (verified1 == null || needsCitationRetry) {
-            val reasonHint = if (verified1 == null) {
-                rejectReason?.hint ?: "Fix JSON structure."
+            val repairNote = if (verified1 == null) {
+                val specific = rejectDetail?.takeIf { it.isNotBlank() } ?: (rejectReason?.hint ?: "Fix JSON structure.")
+                val classicNote = if (rejectReason == RejectReason.JSON && responseStanceWire == BookStance.CLASSIC.wire) {
+                    " If the question asks ONLY what an absent commentator says, emit ONLY one \"outside\" paragraph (kind \"注家读法\") with \"boundary\": null and wrap quoted words in 「」."
+                } else {
+                    ""
+                }
+                "\n\n[PREVIOUS ATTEMPT INVALID (${rejectCategory ?: rejectReason?.name ?: "JSON"}): $specific$classicNote Output strict valid JSON only.]"
             } else {
-                "All book sentences were dropped by the citation/single-sentence gate; emit clean single-fact sentences with valid non-mixed anchors and exact 5-200 char verbatim quotes, or keep only valid outside layers if the book does not cover the question."
-            }
-            val repairNote = if (verified1 == null && rejectReason == RejectReason.JSON) {
-                "\n\n[PREVIOUS ATTEMPT INVALID: ${RejectReason.JSON.hint} If the question asks ONLY what an absent commentator says, emit ONLY one \"outside\" paragraph (kind \"注家读法\") with \"boundary\": null. Output valid JSON only.]"
-            } else {
-                "\n\n[PREVIOUS ATTEMPT INVALID: $reasonHint State ONLY ONE fact per sentence; split multiple examples, numbers, or 'A and B' into separate sentences, each with its own anchor and verbatim quote (up to 200 chars) covering every number in that sentence; drop unsupported facts. Output valid JSON only.]"
+                val causeSummary = verified1.dropCauses.entries.joinToString(", ") { "${it.key}=${it.value}" }
+                val detailClause = if (causeSummary.isNotEmpty()) " Drop breakdown: $causeSummary." else ""
+                "\n\n[PREVIOUS ATTEMPT INVALID: All ${verified1.droppedSentences} book sentence(s) were dropped by schema/citation checks.$detailClause State ONLY ONE fact per sentence; split multiple examples, numbers, or 'A and B' into separate sentences, each with its own valid non-mixed anchor and exact 5-200 char verbatim quote covering every number in that sentence, or keep only valid outside layers if the book does not cover the question. Output strict valid JSON only.]"
             }
             val reply2 = transport.ask(
                 systemPrompt = sysPrompt,
@@ -696,6 +878,7 @@ internal object CollectionQaStanceEngine {
         val highRisk: Boolean,
         val droppedSentences: Int,
         val outOfRange: Int,
+        val dropCauses: Map<String, Int> = emptyMap(),
     ) {
         val totalBookSentences: Int
             get() = layers.filterIsInstance<CheckedCollectionLayer.Book>().sumOf { it.sentences.size }
@@ -718,22 +901,47 @@ internal object CollectionQaStanceEngine {
         esotericBookIds: Set<String>,
         preHighRisk: Boolean,
         responseStanceWire: String,
-        onReject: (RejectReason) -> Unit,
+        onReject: (RejectReason, String, String) -> Unit,
     ): VerifiedCollectionResult? {
-        fun reject(reason: RejectReason): VerifiedCollectionResult? {
-            onReject(reason)
+        fun reject(reason: RejectReason, category: String = reason.name, detail: String = reason.hint): VerifiedCollectionResult? {
+            onReject(reason, category, detail)
             return null
         }
 
-        if (payload.length > 16_000) return reject(RejectReason.PAYLOAD_SIZE)
-        val root = parseRootJsonObject(payload) ?: return reject(RejectReason.JSON)
-        if ("paragraphs" !in root) {
-            return reject(RejectReason.ROOT_FIELDS)
+        if (payload.length > 16_000) {
+            return reject(
+                RejectReason.PAYLOAD_SIZE,
+                "SCHEMA_PAYLOAD_SIZE",
+                "Response length ${payload.length} exceeded 16,000 chars; keep answer concise.",
+            )
         }
-        val paragraphs = root["paragraphs"] as? JsonArray ?: return reject(RejectReason.ROOT_FIELDS)
-        if (paragraphs.size > 5) return reject(RejectReason.PARAGRAPH_COUNT)
+        val parsed = parseRootJsonObjectDiagnosed(payload)
+        val root = parsed.root ?: return reject(RejectReason.JSON, parsed.category, parsed.repairHint)
+        if ("paragraphs" !in root) {
+            return reject(
+                RejectReason.ROOT_FIELDS,
+                "SCHEMA_MISSING_PARAGRAPHS",
+                "Missing required root key 'paragraphs' (root must be {\"paragraphs\":[...],\"boundary\":null}).",
+            )
+        }
+        val paragraphs = root["paragraphs"] as? JsonArray
+            ?: return reject(RejectReason.ROOT_FIELDS, "SCHEMA_PARAGRAPHS_NOT_ARRAY", "Root key 'paragraphs' must be a JSON array.")
+        if (paragraphs.size > 5) {
+            return reject(
+                RejectReason.PARAGRAPH_COUNT,
+                "SCHEMA_PARAGRAPH_COUNT",
+                "Root 'paragraphs' had ${paragraphs.size} items (maximum is 5).",
+            )
+        }
 
         val rawBoundary = root["boundary"]
+        if (rawBoundary != null && rawBoundary !is JsonNull && rawBoundary !is JsonPrimitive && rawBoundary !is JsonObject) {
+            return reject(
+                RejectReason.ROOT_FIELDS,
+                "SCHEMA_INVALID_BOUNDARY",
+                "Root key 'boundary' must be null or \"high_risk\".",
+            )
+        }
         val modelBoundaryTruthy = when (rawBoundary) {
             null, is JsonNull -> false
             is JsonPrimitive -> if (rawBoundary.isString) rawBoundary.content.isNotBlank() else rawBoundary.content != "false"
@@ -746,6 +954,11 @@ internal object CollectionQaStanceEngine {
         val layersOut = mutableListOf<CheckedCollectionLayer>()
         var droppedSentences = 0
         var outOfRange = 0
+        val dropCauses = LinkedHashMap<String, Int>()
+        fun dropSentence(cause: String) {
+            droppedSentences++
+            dropCauses[cause] = (dropCauses[cause] ?: 0) + 1
+        }
         var lastBookId: String? = null
         val anyLifeBookInCollection = books.any { it.effectiveStance == BookStance.LIFE }
         val allOriginalCollection = books.isNotEmpty() && books.all { it.effectiveStance == BookStance.ORIGINAL }
@@ -760,12 +973,24 @@ internal object CollectionQaStanceEngine {
             }?.bookId ?: clean
         }
 
-        for (rawPara in paragraphs) {
-            val para = rawPara as? JsonObject ?: return reject(RejectReason.PARAGRAPH_FIELDS)
+        for ((paraIdx, rawPara) in paragraphs.withIndex()) {
+            val para = rawPara as? JsonObject ?: return reject(
+                RejectReason.PARAGRAPH_FIELDS,
+                "SCHEMA_PARA_NOT_OBJECT",
+                "paragraphs[$paraIdx] must be a JSON object.",
+            )
             val layerStr = (para["layer"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-                ?: return reject(RejectReason.STANCE_LAYER)
+                ?: return reject(
+                    RejectReason.STANCE_LAYER,
+                    "SCHEMA_MISSING_LAYER",
+                    "paragraphs[$paraIdx] is missing required string key 'layer' ('book', 'outside', or 'guess').",
+                )
             val layerKind = AnswerLayerKind.fromWire(layerStr)
-                ?: return reject(RejectReason.STANCE_LAYER)
+                ?: return reject(
+                    RejectReason.STANCE_LAYER,
+                    "SCHEMA_UNKNOWN_LAYER",
+                    "paragraphs[$paraIdx] has unknown 'layer' (must be 'book', 'outside', or 'guess').",
+                )
 
             val rawParaBook = (para["bookId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                 ?: (para["book"] as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -776,7 +1001,11 @@ internal object CollectionQaStanceEngine {
                         hasNonEmptyPayloadField(para["sentences"]) ||
                         hasNonEmptyPayloadField(para["citations"])
                     ) {
-                        return reject(RejectReason.ANCHORS)
+                        return reject(
+                            RejectReason.ANCHORS,
+                            "SCHEMA_OUTSIDE_HAS_CITATIONS",
+                            "paragraphs[$paraIdx] (layer=${layerKind.wire}) must not contain non-empty anchors, sentences, or citations.",
+                        )
                     }
                     val allowedKeys = if (layerKind == AnswerLayerKind.OUTSIDE) {
                         setOf("layer", "kind", "text", "bookId", "book", "bookTitle", "anchors", "sentences", "citations")
@@ -784,16 +1013,35 @@ internal object CollectionQaStanceEngine {
                         setOf("layer", "text", "bookId", "book", "bookTitle", "anchors", "sentences", "citations")
                     }
                     val nonNullKeys = para.entries.filter { it.value !is JsonNull }.map { it.key }.toSet()
-                    if (!nonNullKeys.all { it in allowedKeys }) return reject(RejectReason.PARAGRAPH_FIELDS)
+                    val badKeys = nonNullKeys - allowedKeys
+                    if (badKeys.isNotEmpty()) {
+                        return reject(
+                            RejectReason.PARAGRAPH_FIELDS,
+                            "SCHEMA_PARA_DISALLOWED_KEYS",
+                            "paragraphs[$paraIdx] (layer=${layerKind.wire}) has disallowed key(s): ${badKeys.sorted().joinToString()}; allowed keys are ${allowedKeys.sorted().joinToString()}.",
+                        )
+                    }
 
                     val rawText = (para["text"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-                        ?: return reject(RejectReason.PARAGRAPH_TEXT)
+                        ?: return reject(
+                            RejectReason.PARAGRAPH_TEXT,
+                            "SCHEMA_PARA_MISSING_TEXT",
+                            "paragraphs[$paraIdx] (layer=${layerKind.wire}) requires a non-empty string 'text'.",
+                        )
                     val text = rawText.replace(Regex("""[\r\n]+"""), " ").trim()
                     if (text.isEmpty() || '【' in text || '】' in text) {
-                        return reject(RejectReason.PARAGRAPH_TEXT)
+                        return reject(
+                            RejectReason.PARAGRAPH_TEXT,
+                            "SCHEMA_PARA_TEXT_INVALID",
+                            "paragraphs[$paraIdx] (layer=${layerKind.wire}) 'text' must be non-empty and must not contain 【 or 】.",
+                        )
                     }
                     if (locatorRegex.containsMatchIn(text)) {
-                        return reject(RejectReason.ANSWER_LOCATOR)
+                        return reject(
+                            RejectReason.ANSWER_LOCATOR,
+                            "SCHEMA_OUTSIDE_LOCATOR",
+                            "paragraphs[$paraIdx] (layer=${layerKind.wire}) 'text' must not contain page numbers (e.g. 第X页 / page X).",
+                        )
                     }
                     // High-risk strips all outside and guess paragraphs
                     if (effectiveHighRisk) {
@@ -833,47 +1081,57 @@ internal object CollectionQaStanceEngine {
                     }
                 }
                 AnswerLayerKind.BOOK -> {
-                    val rawSentences = para["sentences"] as? JsonArray ?: return reject(RejectReason.PARAGRAPH_FIELDS)
+                    val rawSentences = para["sentences"] as? JsonArray ?: return reject(
+                        RejectReason.PARAGRAPH_FIELDS,
+                        "SCHEMA_BOOK_MISSING_SENTENCES",
+                        "paragraphs[$paraIdx] (layer=book) requires array 'sentences'.",
+                    )
+                    val allowedBookKeys = setOf("layer", "sentences", "bookId", "book", "bookTitle")
                     val nonNullKeys = para.entries.filter { it.value !is JsonNull }.map { it.key }.toSet()
-                    if (!nonNullKeys.all { it in setOf("layer", "sentences", "bookId", "book", "bookTitle") }) {
-                        return reject(RejectReason.PARAGRAPH_FIELDS)
+                    val badBookKeys = nonNullKeys - allowedBookKeys
+                    if (badBookKeys.isNotEmpty()) {
+                        return reject(
+                            RejectReason.PARAGRAPH_FIELDS,
+                            "SCHEMA_BOOK_DISALLOWED_KEYS",
+                            "paragraphs[$paraIdx] (layer=book) has disallowed key(s): ${badBookKeys.sorted().joinToString()}; allowed keys are ${allowedBookKeys.sorted().joinToString()}.",
+                        )
                     }
                     val paraClaimedBookId = resolveClaimedBookId(rawParaBook)
 
                     for (rawSent in rawSentences) {
                         val sentObj = rawSent as? JsonObject
                         if (sentObj == null) {
-                            droppedSentences++
+                            dropSentence("non_object")
                             continue
                         }
                         val text = (sentObj["text"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
                         if (text.isNullOrEmpty() || '\n' in text || '\r' in text || '【' in text || '】' in text ||
                             locatorRegex.containsMatchIn(text)
                         ) {
-                            droppedSentences++
+                            dropSentence(if (text.isNullOrEmpty()) "missing_text" else "text_format")
                             continue
                         }
                         if (StanceSentenceSplitter.countSentences(text) != 1) {
-                            droppedSentences++
+                            dropSentence("multi_sentence")
                             continue
                         }
                         val anchorsArr = sentObj["anchors"] as? JsonArray
                         if (anchorsArr == null || anchorsArr.isEmpty()) {
-                            droppedSentences++
+                            dropSentence("missing_anchors")
                             continue
                         }
                         val anchorIds = anchorsArr.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.trim() }
                         if (anchorIds.size != anchorsArr.size || anchorIds.distinct().size != anchorIds.size ||
                             anchorIds.any { it !in byAnchor }
                         ) {
-                            droppedSentences++
+                            dropSentence("bad_anchors")
                             continue
                         }
                         val citedBlocks = anchorIds.map { byAnchor.getValue(it) }
                         // Cross-book check: all anchors in one sentence must belong to the same book
                         val citedBookIds = citedBlocks.map { it.bookId }.distinct()
                         if (citedBookIds.size != 1) {
-                            droppedSentences++
+                            dropSentence("cross_book_anchors")
                             continue
                         }
                         val actualBookId = citedBookIds.single()
@@ -882,7 +1140,7 @@ internal object CollectionQaStanceEngine {
                             ?: (sentObj["book"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                         val sentClaimedBookId = resolveClaimedBookId(sentClaimRaw) ?: paraClaimedBookId
                         if (sentClaimedBookId != null && sentClaimedBookId != actualBookId) {
-                            droppedSentences++
+                            dropSentence("book_id_mismatch")
                             continue
                         }
 
@@ -898,7 +1156,7 @@ internal object CollectionQaStanceEngine {
                                 citedBlocks.any { it.pdfPage > rtp }
                             if (violated) {
                                 outOfRange++
-                                droppedSentences++
+                                dropSentence("fiction_out_of_range")
                                 continue
                             }
                         }
@@ -908,7 +1166,7 @@ internal object CollectionQaStanceEngine {
                             val hasMain = citedBlocks.any { it.classicalKind == ClassicalSpanKind.MAIN_TEXT }
                             val hasComment = citedBlocks.any { it.classicalKind != ClassicalSpanKind.MAIN_TEXT }
                             if (hasMain && hasComment) {
-                                droppedSentences++
+                                dropSentence("classic_mix")
                                 continue
                             }
                         }
@@ -917,7 +1175,7 @@ internal object CollectionQaStanceEngine {
                         val sentenceGate = SourceCitationGate(anchorTextMap)
                         val checked = sentenceGate.push(text + anchorIds.joinToString("") { "【$it】" }) + sentenceGate.finish(true)
                         if (sentenceGate.accepted != 1 || checked.isEmpty()) {
-                            droppedSentences++
+                            dropSentence("citation_gate")
                             continue
                         }
 
@@ -934,7 +1192,7 @@ internal object CollectionQaStanceEngine {
                         val hasExplicitQuote = singleQuote != null || quotesMap.isNotEmpty()
                         val sourceBlocks = citedBlocks.map { it.toStanceSourceBlock() }
                         if (!hasExplicitQuote && !passesSameScriptSupport(text, sourceBlocks)) {
-                            droppedSentences++
+                            dropSentence("missing_quote")
                             continue
                         }
 
@@ -979,16 +1237,16 @@ internal object CollectionQaStanceEngine {
                             }
                         }
                         if (quoteFailed || citations.isEmpty()) {
-                            droppedSentences++
+                            dropSentence("quote_not_verbatim")
                             continue
                         }
                         if (!StanceClaimSupport.isSupported(text, citations, sourceBlocks)) {
-                            droppedSentences++
+                            dropSentence("claim_unsupported")
                             continue
                         }
                         // Reuse single-book high-risk sentence allow-list & attribution filter (TON-1982)
                         if (effectiveHighRisk && !EsotericHighRiskSentenceFilter.isPureBookExplanation(text, citations)) {
-                            droppedSentences++
+                            dropSentence("high_risk_filter")
                             continue
                         }
 
@@ -1057,6 +1315,7 @@ internal object CollectionQaStanceEngine {
             highRisk = effectiveHighRisk,
             droppedSentences = droppedSentences,
             outOfRange = outOfRange,
+            dropCauses = dropCauses,
         )
     }
 

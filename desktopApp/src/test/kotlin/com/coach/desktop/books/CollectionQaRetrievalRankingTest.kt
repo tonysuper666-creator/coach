@@ -2,6 +2,7 @@ package com.coach.desktop.books
 
 import com.coach.protocol.BookStance
 import com.coach.protocol.BookStanceCopy
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.int
@@ -262,17 +263,10 @@ class CollectionQaRetrievalRankingTest {
                 collectionId = CollectionQaVirtualCollections.READ_LIBRARY_ID,
                 question = "如何从选任大臣判断君主",
                 remoteAsk = { payload ->
-                    val block = payload.getValue("blocks").jsonArray.first().jsonObject
-                    val page = block.getValue("page").jsonPrimitive.int
-                    val quote = "choice of servants is of no little importance to a prince"
-                    val start = princeBook.page(page)!!.text.indexOf(quote)
-                    val cite = StanceCitation(
-                        "${princeBook.id}:p$page", page, start, start + quote.length, quote,
-                        block.getValue("bookId").jsonPrimitive.content, princeBook.title,
+                    replyFromFirstBlock(
+                        payload, princeBook, "choice of servants is of no little importance to a prince",
+                        "君主选任仆从与大臣的眼光，直接反映其本人是否明智。",
                     )
-                    val sentence = StanceBookSentence("君主选任仆从与大臣的眼光，直接反映其本人是否明智。", listOf(cite))
-                    val layer = StanceLayer.Book(BookStanceCopy.BOOK_CLASSIC_MAIN, listOf(sentence), cite.bookId, cite.bookTitle)
-                    CourseServerCallResult(StanceAnswerCodec.encodeStanceAnswer(StanceAnswer(BookStance.CLASSIC, listOf(layer))), null)
                 },
             ).getOrThrow()
             assertEquals(1, askTurn.sentences.size)
@@ -280,6 +274,19 @@ class CollectionQaRetrievalRankingTest {
         } finally {
             root.toFile().deleteRecursively()
         }
+    }
+
+    private fun replyFromFirstBlock(payload: JsonObject, book: Textbook, quote: String, claim: String): CourseServerCallResult {
+        val block = payload.getValue("blocks").jsonArray.first().jsonObject
+        val page = block.getValue("page").jsonPrimitive.int
+        val bookId = block.getValue("bookId").jsonPrimitive.content
+        val start = requireNotNull(book.page(page)).text.indexOf(quote).coerceAtLeast(0)
+        val cite = StanceCitation("$bookId:p$page", page, start, start + quote.length, quote, bookId, book.title)
+        val stance = book.automaticStance.defaultStance
+        val label = if (stance == BookStance.CLASSIC) BookStanceCopy.BOOK_CLASSIC_MAIN else BookStanceCopy.BOOK_DEFAULT
+        val layer = StanceLayer.Book(label, listOf(StanceBookSentence(claim, listOf(cite))), bookId, book.title)
+        val answer = StanceAnswer(stance, listOf(layer), isMixedStance = payload["stance"]?.jsonPrimitive?.content == "mixed")
+        return CourseServerCallResult(StanceAnswerCodec.encodeStanceAnswer(answer), null)
     }
 
     private suspend fun assertCitationHighlightsSentence(
@@ -295,22 +302,7 @@ class CollectionQaRetrievalRankingTest {
             collectionId = collectionId,
             question = question,
             currentBookId = book.id,
-            remoteAsk = { _ ->
-                CourseServerCallResult(
-                    body = buildJsonObject {
-                        put("sentences", buildJsonArray {
-                            add(buildJsonObject {
-                                put("claim", "Verified claim.")
-                                put("blockId", "B1")
-                                put("quoteAnchor", quoteAnchor)
-                            })
-                        })
-                        put("hasMaterialConflict", false)
-                        put("conflictSummaryZh", "")
-                    },
-                    error = null,
-                )
-            },
+            remoteAsk = { payload -> replyFromFirstBlock(payload, book, quoteAnchor, "Verified claim.") },
         ).getOrThrow()
         assertEquals(1, turn.sentences.size, "Expected 1 verified sentence for '$question'")
         val cite = turn.sentences.first().citation

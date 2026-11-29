@@ -844,6 +844,73 @@ class LiteratureFollowTest {
         assertFalse("Instruments" in fallback.title, fallback.title)
     }
 
+    @Test fun incidentalCopyrightKeepsTheChapterAndARunningHeaderIsNotTheTitle() {
+        val cover = """
+            Book title: Establishing the new science: the experience of the
+            early Royal Society
+            Book author(s):
+            A. N. Other
+            Pub. year: 1989
+            Extract title: Between Cabinet Culture and the
+            Early "Instruments
+            Copyright Licensing Agency. Reproduced for the University of Bristol.
+        """.trimIndent()
+        val chapter = """
+            Between Cabinet Culture
+            And the Public Sphere
+            Of Early "Instruments
+            The keeper argued that the repository
+            preserved the copyright across
+            the opening decades of careful custody
+            inside the society galleries
+            and later readers could check it.
+            Copyright of that drawing sits here.
+            Figure. Copyright of the plate.
+        """.trimIndent()
+        val rightsSheet = """
+            Copyright Licensing Agency
+            All rights reserved for this extract
+            Downloaded from the University Library
+            Published by the Society under licence
+            ISBN 9780000000000
+            Permission of the rights holder required
+            Between Cabinet Culture
+            And the Public Sphere
+            The keeper argued that the repository preserved provenance across decades.
+        """.trimIndent()
+        val headerOne = """
+            Notes and Records 122
+            Of the Royal Society
+            The keeper argued that the repository preserved provenance across decades of careful custody.
+        """.trimIndent()
+        val headerTwo = """
+            Notes and Records 123
+            Of the Royal Society
+            Witnesses confirmed that written evidence stayed intact during the opening inspection.
+        """.trimIndent()
+        val kept = LiteratureMetadata.extract(
+            pdf = null,
+            bookId = "hunter-incidental-rights",
+            storedTitle = "Hunter-Between-Cabinet-1989-pp122-155",
+            sourceFilename = "Hunter-Between-Cabinet-1989-pp122-155.pdf",
+            firstPagesText = listOf(cover, chapter, headerOne, headerTwo),
+        )
+        assertEquals(
+            "Between Cabinet Culture And the Public Sphere Of Early \"Instruments",
+            kept.title,
+        )
+        val skipped = LiteratureMetadata.extract(
+            pdf = null,
+            bookId = "hunter-rights-sheet",
+            storedTitle = "Hunter-Between-Cabinet-1989-pp122-155",
+            sourceFilename = "Hunter-Between-Cabinet-1989-pp122-155.pdf",
+            firstPagesText = listOf(cover, rightsSheet, headerOne, headerTwo),
+        )
+        assertTrue(skipped.title.startsWith("Establishing the new science"), skipped.title)
+        assertFalse("Notes and Records" in skipped.title, skipped.title)
+        assertFalse("Instruments" in skipped.title, skipped.title)
+    }
+
     @Test fun importedChapterPdfShowsTheBodyTitleOnTheFollowPage() {
         val root = Files.createTempDirectory("coach-follow-chapter-")
         try {

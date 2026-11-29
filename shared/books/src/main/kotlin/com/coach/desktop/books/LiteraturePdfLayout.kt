@@ -200,6 +200,11 @@ internal object LiteratureMetadata {
         """(?i)^(?:(?:book|chapter|article)\s+)?author(?:\(s\))?\s*[:：]|^(?:editor(?:\(s\))?|pub\.?\s*year|publication\s+date|published(?:\s+in\s+print)?|source|date|year|isbn|issn|doi)\s*[:：]""",
     )
     private val titleSmallWords = setOf("of", "the", "in", "and", "a", "to", "for", "on", "or", "by", "an", "from", "with")
+    /**
+     * A wrapped first sentence can end a few lines past the old four-line window.
+     * Eight still reached a later table caption, and sixteen reached the next page's header.
+     */
+    private const val WRAPPED_BODY_LINE_CAP = 6
     private val openingTitleMarks = "\"'“”‘’«»「『（([<"
     /** Chapter lines name societies and journals. The shared affiliation cue treats those words as bylines. */
     private val chapterAffiliation = Regex(
@@ -571,6 +576,7 @@ internal object LiteratureMetadata {
      */
     private fun inBodyChapterTitle(pages: List<String>, bookTitle: String): String? {
         val bookKey = titleKey(bookTitle)
+        val repeated = repeatedOpeningLines(pages)
         pages.forEachIndexed { pageIndex, page ->
             if (courseCoverOrCopyrightPage(page)) return@forEachIndexed
             val lines = page.lines().map(String::trim).filter(String::isNotEmpty).take(24)
@@ -581,18 +587,17 @@ internal object LiteratureMetadata {
                 0
             }
             for (index in start until lines.size) {
-                chapterAt(lines, index, bookKey)?.let { return it }
+                chapterAt(lines, index, bookKey, repeated)?.let { return it }
             }
         }
-        return wrappedChapterTitle(pages, bookKey)
+        return wrappedChapterTitle(pages, bookKey, repeated)
     }
 
     /**
      * A chapter printed under the coursepack cover can be two or more title lines and then the
      * first sentence, with no author line between them. A single section heading is not this.
      */
-    private fun wrappedChapterTitle(pages: List<String>, bookKey: String): String? {
-        val repeated = repeatedOpeningLines(pages)
+    private fun wrappedChapterTitle(pages: List<String>, bookKey: String, repeated: Set<String>): String? {
         pages.forEachIndexed { pageIndex, page ->
             if (courseCoverOrCopyrightPage(page)) return@forEachIndexed
             val lines = page.lines().map(String::trim).filter(String::isNotEmpty).take(24)
@@ -605,7 +610,7 @@ internal object LiteratureMetadata {
             var index = start
             while (index < lines.size) {
                 val line = lines[index]
-                if (line in repeated) {
+                if (headerKey(line) in repeated) {
                     index++
                     continue
                 }
@@ -615,7 +620,7 @@ internal object LiteratureMetadata {
                     continue
                 }
                 val run = mutableListOf<String>()
-                while (index < lines.size && run.size < 4 && chapterLine(lines[index]) && lines[index] !in repeated) {
+                while (index < lines.size && run.size < 4 && chapterLine(lines[index]) && headerKey(lines[index]) !in repeated) {
                     run += lines[index]
                     index++
                 }
@@ -634,23 +639,36 @@ internal object LiteratureMetadata {
         return null
     }
 
+    /**
+     * Running headers repeat at the top of the page. A trailing folio makes the raw strings differ,
+     * so the comparison ignores that number. A chapter title printed once is not a header.
+     */
     private fun repeatedOpeningLines(pages: List<String>): Set<String> {
         val counts = mutableMapOf<String, Int>()
         for (page in pages) {
-            page.lines().map(String::trim).filter { it.length in 4..80 }.take(3).toSet().forEach { line ->
-                counts[line] = (counts[line] ?: 0) + 1
-            }
+            page.lines().map(String::trim).filter { it.length in 4..80 }.take(5).map(::headerKey)
+                .filter { it.length >= 4 }
+                .toSet()
+                .forEach { key -> counts[key] = (counts[key] ?: 0) + 1 }
         }
         return counts.filterValues { it >= 2 }.keys
     }
 
-    private fun chapterAt(lines: List<String>, index: Int, bookKey: String): String? {
+    private fun headerKey(line: String): String {
+        var text = line.trim()
+        text = text.replace(Regex("""(?i)\s+(?:pp?\.?\s*)?\d{1,4}(?:\s*[-–—]\s*\d{1,4})?\s*$"""), "")
+        text = text.replace(Regex("""(?i)^(?:pp?\.?\s*)?\d{1,4}(?:\s*[-–—]\s*\d{1,4})?\s+"""), "")
+        return text.lowercase().replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+    }
+
+    private fun chapterAt(lines: List<String>, index: Int, bookKey: String, repeated: Set<String>): String? {
         val line = lines[index]
-        if (!chapterLine(line)) return null
+        if (headerKey(line) in repeated || !chapterLine(line)) return null
         var title = line
         var nextIndex = index + 1
         while (nextIndex < lines.size && title.split(Regex("""\s+""")).size < 18) {
             val second = lines[nextIndex]
+            if (headerKey(second) in repeated) break
             if (chapterLine(second) && second.substringBefore(' ').lowercase() in titleSmallWords) {
                 title = "$title $second"
                 nextIndex++
@@ -698,17 +716,28 @@ internal object LiteratureMetadata {
 
     /**
      * Body after a wrapped chapter title may break before the period.
-     * Join the following lines until the sentence actually ends, then require the period.
+     * Join a few following lines, then require the period. Sixteen reached a later header.
      * A short finished line, or a rights notice, is not this sentence.
+     * A wrapped sentence that merely mentions a rights word still counts.
      */
     private fun followedByBodySentence(lines: List<String>, index: Int): Boolean {
-        if (index >= lines.size || opensChapter(lines[index]) || rightsNoticeLine(lines[index])) return false
+        if (index >= lines.size || opensChapter(lines[index])) return false
         val buf = StringBuilder()
         var cursor = index
         var parts = 0
-        while (cursor < lines.size && parts < 16) {
+        var skippedNotices = 0
+        while (cursor < lines.size && parts < WRAPPED_BODY_LINE_CAP) {
             val line = lines[cursor]
-            if (rightsNoticeLine(line)) return false
+            if (standaloneRightsNotice(line)) {
+                if (buf.isNotEmpty()) {
+                    val soFar = buf.toString().trim()
+                    return endsWithSentence(soFar) && soFar.length >= 40
+                }
+                skippedNotices++
+                if (skippedNotices > 2) return false
+                cursor++
+                continue
+            }
             if (parts > 0 && (opensChapter(line) || chapterLine(line))) return false
             if (buf.isNotEmpty()) buf.append(' ')
             buf.append(line)
@@ -721,18 +750,26 @@ internal object LiteratureMetadata {
         return false
     }
 
-    /** Coursepack covers and copyright sheets are not the chapter page. */
+    /**
+     * A coursepack cover, or a sheet whose subject is the rights notice.
+     * Two incidental mentions on a chapter page do not make that page a copyright sheet.
+     */
     private fun courseCoverOrCopyrightPage(page: String): Boolean {
         if (coverFieldLabel.containsMatchIn(page)) return true
-        if (nonTitleLine.findAll(page).count() < 2) return false
-        val prose = page.lineSequence().count { raw ->
-            val line = raw.trim()
-            line.length >= 40 && endsWithSentence(line) && !rightsNoticeLine(line)
-        }
-        return prose < 2
+        val lines = page.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
+        if (lines.isEmpty()) return false
+        val rights = lines.count(::rightsNoticeLine)
+        return rights >= 2 && rights * 2 > lines.size
     }
 
     private fun rightsNoticeLine(line: String): Boolean = nonTitleLine.containsMatchIn(line)
+
+    /** The line leads with the notice. A sentence that only mentions the word does not. */
+    private fun standaloneRightsNotice(line: String): Boolean {
+        val core = line.trim().dropWhile { it in openingTitleMarks }
+        val match = nonTitleLine.find(core) ?: return false
+        return match.range.first <= 12
+    }
 
     private fun endsWithSentence(text: String): Boolean {
         var end = text.length

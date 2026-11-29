@@ -739,6 +739,14 @@ internal object ServerQuoteLocator {
         return true
     }
 
+    /** 块尾去掉空白与收尾标点后不是句末标点：说明这句在块尾被切断、原文在后面接着写。 */
+    fun endsMidSentence(rawBlockText: String): Boolean {
+        var i = rawBlockText.length - 1
+        while (i >= 0 && rawBlockText[i].isWhitespace()) i--
+        while (i >= 0 && rawBlockText[i] in closingPunct) i--
+        return i >= 0 && !isSentenceTerminator(rawBlockText, i)
+    }
+
     private fun isSentenceTerminator(text: String, idx: Int): Boolean = when (text[idx]) {
         '。', '！', '？', '!', '?' -> true
         '.' -> isSentenceEndDot(text, idx)
@@ -1776,9 +1784,10 @@ internal fun findAdjacentCitation(
     }
     if (located.isEmpty()) return null
 
+    // 按原文位置（页、页内 UTF-16）取最前/最后一处引文，不按发送包里的排列顺序（普通提问按检索分数排块）。
     val (originIdx, originCite) = when (need) {
-        StanceAdjacentNeed.PREV -> located.minWith(compareBy<Pair<Int, CheckedStanceCitation>>({ it.first }, { it.second.startUtf16 }))
-        StanceAdjacentNeed.NEXT -> located.maxWith(compareBy<Pair<Int, CheckedStanceCitation>>({ it.first }, { it.second.endUtf16 }))
+        StanceAdjacentNeed.PREV -> located.minWith(compareBy<Pair<Int, CheckedStanceCitation>>({ it.second.pdfPage }, { it.second.startUtf16 }))
+        StanceAdjacentNeed.NEXT -> located.maxWith(compareBy<Pair<Int, CheckedStanceCitation>>({ it.second.pdfPage }, { it.second.endUtf16 }))
         StanceAdjacentNeed.NONE -> return null
     }
     val originBlock = pack.blocks[originIdx]
@@ -1812,22 +1821,36 @@ internal fun findAdjacentCitation(
         buildCandidate(originBlock, s, e)?.let { return it }
     }
 
-    // 2. 已到本块边缘时，向本次发送包中的紧邻同书同层块（含跨页）补引
-    val neighborIdx = if (need == StanceAdjacentNeed.PREV) originIdx - 1 else originIdx + 1
-    val neighborBlock = pack.blocks.getOrNull(neighborIdx) ?: return null
-    if (neighborBlock.docId.substringBefore(":p") != originBlock.docId.substringBefore(":p")) return null
-    if (!isPagePermitted(neighborBlock.pdfPage)) return null
-    if (stance == BookStance.CLASSIC && neighborBlock.classicalKind != originBlock.classicalKind) return null
-    val contiguous = when (need) {
-        StanceAdjacentNeed.PREV ->
-            (neighborBlock.pdfPage == originBlock.pdfPage && neighborBlock.blockStartUtf16 < originBlock.blockStartUtf16) ||
-                neighborBlock.pdfPage == originBlock.pdfPage - 1
-        StanceAdjacentNeed.NEXT ->
-            (neighborBlock.pdfPage == originBlock.pdfPage && neighborBlock.blockStartUtf16 > originBlock.blockStartUtf16) ||
-                neighborBlock.pdfPage == originBlock.pdfPage + 1
-        StanceAdjacentNeed.NONE -> false
-    }
-    if (!contiguous) return null
+    // 2. 已到本块边缘时，只向原文里确认紧接着的同书同层块补引（含跨页）。
+    //    按书、页和页内 UTF-16 区间找候选，不看发送包里的前后顺序：
+    //    - 同页：前块终点必须正好等于后块起点；
+    //    - 跨页：后页块必须从第 0 位开始，前页块必须是包里该页最靠后的块，且块尾句子没写完。
+    //    确认不了连续就不补，保留「部分」。
+    val bookKey = originBlock.docId.substringBefore(":p")
+    fun sameLayer(b: StanceSourceBlock): Boolean =
+        b.docId.substringBefore(":p") == bookKey &&
+            (stance != BookStance.CLASSIC || b.classicalKind == originBlock.classicalKind)
+    fun endOf(b: StanceSourceBlock): Int = b.blockStartUtf16 + b.text.length
+    fun isLastOnPageInPack(b: StanceSourceBlock): Boolean =
+        pack.blocks.none { o ->
+            o !== b && o.docId.substringBefore(":p") == bookKey && o.pdfPage == b.pdfPage && o.blockStartUtf16 > b.blockStartUtf16
+        }
+    fun continuesAcrossPage(earlier: StanceSourceBlock, later: StanceSourceBlock): Boolean =
+        later.pdfPage == earlier.pdfPage + 1 &&
+            later.blockStartUtf16 == 0 &&
+            isLastOnPageInPack(earlier) &&
+            ServerQuoteLocator.endsMidSentence(earlier.text)
+    val neighborBlock = pack.blocks.firstOrNull { b ->
+        b !== originBlock && sameLayer(b) && isPagePermitted(b.pdfPage) && when (need) {
+            StanceAdjacentNeed.PREV ->
+                (b.pdfPage == originBlock.pdfPage && endOf(b) == originBlock.blockStartUtf16) ||
+                    continuesAcrossPage(earlier = b, later = originBlock)
+            StanceAdjacentNeed.NEXT ->
+                (b.pdfPage == originBlock.pdfPage && b.blockStartUtf16 == endOf(originBlock)) ||
+                    continuesAcrossPage(earlier = originBlock, later = b)
+            StanceAdjacentNeed.NONE -> false
+        }
+    } ?: return null
 
     val neighborSpan = when (need) {
         StanceAdjacentNeed.PREV -> ServerQuoteLocator.findAdjacentSpanInBlock(

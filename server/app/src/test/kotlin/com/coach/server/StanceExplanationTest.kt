@@ -1794,4 +1794,90 @@ class StanceExplanationTest {
         assertEquals(3, kept.size, "三句合法白话转述都应保留，两句无关/编造数字句必须丢弃")
         assertEquals(2, res.droppedSentences)
     }
+
+    /**
+     * TON-2016 验收退回回归：普通提问按检索分数排块，补引必须按书、页和页内 UTF-16 区间认邻块，
+     * 不能按发送包里的前后顺序；确认不了原文连续就保留「部分」。
+     */
+    @Test
+    fun `adjacent citation follows source offsets not pack order`() {
+        val book = "bk2016"
+        val first = "The bell rang at noon and"
+        val nearText = " everyone gathered in the yard."
+        val farText = "Much later the river flooded the lower town."
+        // 同页三块按检索分数排成：起点 0、900、紧接第一块终点；第一块终点 == 第三块起点
+        val b0 = StanceSourceBlock("S1", "$book:p3:0", 3, 0, first)
+        val bFar = StanceSourceBlock("S2", "$book:p3:900", 3, 900, farText)
+        val bNear = StanceSourceBlock("S3", "$book:p3:${first.length}", 3, first.length, nearText)
+        val sentence = CheckedStanceSentence(
+            text = "钟声在正午响起，大家聚到院子里。",
+            citations = listOf(CheckedStanceCitation("$book:p3:0", 3, 0, first.length, first)),
+            anchors = listOf("S1"),
+        )
+
+        // 1. 乱序：need=next 必须补原文紧接着的块，而不是包里排在后面的远处块
+        val outOfOrder = findAdjacentCitation(
+            sentence, StanceAdjacentNeed.NEXT, StanceSourcePack(listOf(b0, bFar, bNear)), BookStance.LIFE, emptySet(),
+        )
+        assertNotNull(outOfOrder, "原文紧接着的块在包里时应补引")
+        assertEquals("S3", outOfOrder.anchor)
+        assertEquals(nearText.trim(), outOfOrder.citation.quote)
+        assertEquals(first.length + 1, outOfOrder.citation.startUtf16)
+        assertEquals(first.length + nearText.length, outOfOrder.citation.endUtf16)
+
+        // 2. 缺块：紧接着的块不在包里，不得跳到远处块，保留「部分」
+        val missing = findAdjacentCitation(
+            sentence, StanceAdjacentNeed.NEXT, StanceSourcePack(listOf(b0, bFar)), BookStance.LIFE, emptySet(),
+        )
+        assertNull(missing, "原文连续无法确认时不得补引远处句")
+
+        // 3. need=prev 同理：远处块排在前面也不能当成前句
+        val s2 = CheckedStanceSentence(
+            text = "大家聚到院子里。",
+            citations = listOf(CheckedStanceCitation("$book:p3:${first.length}", 3, first.length + 1, first.length + nearText.length, nearText.trim())),
+            anchors = listOf("S3"),
+        )
+        assertNull(
+            findAdjacentCitation(s2, StanceAdjacentNeed.PREV, StanceSourcePack(listOf(bFar, bNear)), BookStance.LIFE, emptySet()),
+            "前句块不在包里时不得把远处块当前句",
+        )
+        val prevHit = findAdjacentCitation(s2, StanceAdjacentNeed.PREV, StanceSourcePack(listOf(bFar, bNear, b0)), BookStance.LIFE, emptySet())
+        assertEquals("S1", assertNotNull(prevHit).anchor)
+    }
+
+    @Test
+    fun `cross page adjacent citation requires provable page junction`() {
+        val book = "bk2016x"
+        val p5Head = "The treatise teaches that harmony pervades every hall. "
+        val p5Tail = "It explains that THE LANTERN (the central flame behind all outer forms and, in"
+        val p6Head = "short, everything seen by our senses) is an enduring beacon."
+        val p5 = StanceSourceBlock("S1", "$book:p5:0", 5, 0, "$p5Head$p5Tail")
+        val p6 = StanceSourceBlock("S2", "$book:p6:0", 6, 0, "$p6Head Another principle follows below.")
+        val sentence = CheckedStanceSentence(
+            text = "书里说明那盏灯是持久不灭的明灯。",
+            citations = listOf(CheckedStanceCitation("$book:p6:0", 6, 0, p6Head.length, p6Head)),
+            anchors = listOf("S2"),
+        )
+        // 前页块尾句子没写完、后页块从第 0 位开始：可以跨页补引
+        val ok = findAdjacentCitation(sentence, StanceAdjacentNeed.PREV, StanceSourcePack(listOf(p6, p5)), BookStance.ESOTERIC, emptySet())
+        assertEquals(p5Tail, assertNotNull(ok).citation.quote)
+        assertEquals(5, ok.citation.pdfPage)
+
+        // 前页包里还有更靠后的块：前页块不是页尾，不得跨页
+        val p5Later = StanceSourceBlock("S3", "$book:p5:4000", 5, 4000, "A distant paragraph near the foot of the page.")
+        assertNull(
+            findAdjacentCitation(sentence, StanceAdjacentNeed.PREV, StanceSourcePack(listOf(p6, p5, p5Later)), BookStance.ESOTERIC, emptySet()),
+        )
+        // 前页块以句号收尾：看不出句子跨页，不得跨页
+        val p5Closed = StanceSourceBlock("S1", "$book:p5:0", 5, 0, "$p5Head")
+        assertNull(
+            findAdjacentCitation(sentence, StanceAdjacentNeed.PREV, StanceSourcePack(listOf(p6, p5Closed)), BookStance.ESOTERIC, emptySet()),
+        )
+        // 后页块不从页首开始：不得跨页
+        val p6Mid = StanceSourceBlock("S2", "$book:p6:300", 6, 300, "$p6Head Another principle follows below.")
+        val midSentence = sentence.copy(citations = listOf(CheckedStanceCitation("$book:p6:300", 6, 300, 300 + p6Head.length, p6Head)))
+        assertNull(
+            findAdjacentCitation(midSentence, StanceAdjacentNeed.PREV, StanceSourcePack(listOf(p6Mid, p5)), BookStance.ESOTERIC, emptySet()),
+        )
+    }
 }

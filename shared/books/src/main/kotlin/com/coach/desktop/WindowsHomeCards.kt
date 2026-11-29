@@ -1,5 +1,6 @@
 package com.coach.desktop
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +19,8 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -27,6 +30,7 @@ import androidx.compose.ui.window.DialogProperties
 import coach.design.tokens.CoachV7
 import com.coach.desktop.books.BookExplainer
 import com.coach.desktop.books.BookSearchResult
+import com.coach.desktop.books.BookScrollbar
 import com.coach.desktop.books.BookSummary
 import com.coach.desktop.books.CoachConnectivityStatus
 import com.coach.desktop.books.CollectionKind
@@ -593,12 +597,12 @@ internal fun CollectionDetailDialog(
 }
 
 @Composable
-private fun SettingsSection(title: String, tag: String) {
+private fun SettingsSection(title: String, tag: String, modifier: Modifier = Modifier) {
     Text(
         title,
         style = MaterialTheme.typography.titleSmall,
         color = CoachTheme.colors.fgPrimary,
-        modifier = Modifier.padding(top = 4.dp).testTag(tag),
+        modifier = modifier.padding(top = 4.dp).testTag(tag),
     )
 }
 
@@ -636,6 +640,21 @@ internal val LocalAccountSettings = androidx.compose.runtime.staticCompositionLo
 internal val LocalDataSettings = androidx.compose.runtime.staticCompositionLocalOf<(@Composable () -> Unit)?> { null }
 
 @Composable
+private fun SettingsViewport(scroll: ScrollState, content: @Composable ColumnScope.() -> Unit) {
+    val hasDesktopData = LocalDataSettings.current != null
+    Box(Modifier.heightIn(max = if (hasDesktopData) 680.dp else 560.dp)) {
+        Column(
+            Modifier.testTag("settings-page").verticalScroll(scroll).padding(end = if (hasDesktopData) 14.dp else 0.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            content = content,
+        )
+        if (hasDesktopData && scroll.maxValue > 0) Box(Modifier.matchParentSize()) {
+            BookScrollbar(scroll, Modifier.align(Alignment.CenterEnd).fillMaxHeight())
+        }
+    }
+}
+
+@Composable
 internal fun HostSettings(
     directory: Path,
     onPersonalCourse: (() -> Unit)? = null,
@@ -657,14 +676,15 @@ internal fun HostSettings(
     val clipboard = LocalClipboardManager.current
     val incidents = LocalIncidentFolderActions.current
 
+    val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    var dataSectionTop by remember { mutableIntStateOf(0) }
+
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text(if (LocalAccountSettings.current == null) "设置" else "账号与设置") },
         text = {
-            Column(
-                Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()).testTag("settings-page"),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
+            SettingsViewport(scroll) {
                 SettingsSection("账号与连接", "settings-section-account")
                 CompositionLocalProvider(LocalContentColor provides colors.fgPrimary) {
                     LocalAccountSettings.current?.invoke()
@@ -705,7 +725,9 @@ internal fun HostSettings(
                         )
                     }
                 }
-                SettingsSection("数据与关于", "settings-section-data")
+                SettingsSection("数据与关于", "settings-section-data", Modifier.onPlaced {
+                    dataSectionTop = it.positionInParent().y.toInt()
+                })
                 CompositionLocalProvider(LocalContentColor provides colors.fgPrimary) {
                     LocalDataSettings.current?.invoke()
                 }
@@ -795,6 +817,13 @@ internal fun HostSettings(
                             }
                         }
                     }
+                }
+            }
+        },
+        dismissButton = {
+            if (LocalDataSettings.current != null) {
+                V7TextButton({ scope.launch { scroll.scrollTo(dataSectionTop) } }, ringInside = true) {
+                    Text("查看数据与关于")
                 }
             }
         },

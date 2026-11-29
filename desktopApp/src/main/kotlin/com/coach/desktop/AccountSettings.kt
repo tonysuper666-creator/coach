@@ -93,7 +93,8 @@ internal class SyncDisplay(directory: Path) {
 
 @Composable
 internal fun DataSection(profile: LearningProfile, sync: SyncDisplay, updateResult: String, onCheck: () -> Unit,
-    offerReports: Boolean, onReports: (Boolean) -> Unit) {
+    offerReports: Boolean, onReports: (Boolean) -> Unit,
+    openDirectory: (Path) -> Unit = { Desktop.getDesktop().open(it.toFile()) }) {
     val directory = profile.directory
     val size by produceState<String>("正在统计…", directory) {
         value = withContext(Dispatchers.IO) {
@@ -116,18 +117,19 @@ internal fun DataSection(profile: LearningProfile, sync: SyncDisplay, updateResu
     Text("构建日期　$date")
     TextButton(onCheck, enabled = updateResult != "正在检查更新…") { Text("检查更新") }
     if (updateResult.isNotBlank()) Text(updateResult)
-    Text(when {
+    val lastSync = when {
         !LearningJournal.enabled -> "学习同步未开启"
         profile.scope == null -> "学习同步尚未连接到账号"
         else -> sync.last?.let {
-            "上次同步　" + DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault()).format(it)
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault()).format(it)
         } ?: "尚无成功同步记录"
-    })
+    }
+    Text("上次同步　$lastSync")
     if (sync.failure.isNotBlank()) Text(sync.failure)
     Text("本机数据占用　$size")
     var notice by remember { mutableStateOf("") }
     TextButton({
-        try { Desktop.getDesktop().open(directory.toFile()) }
+        try { openDirectory(directory) }
         catch (_: Exception) { notice = "无法打开文件夹，可复制下方路径。" }
     }) { Text("打开文件夹") }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

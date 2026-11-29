@@ -279,6 +279,9 @@ internal fun TextbookWorkspace(controller: TextbookController, drafts: AnswerDra
             color = com.coach.ui.theme.CoachTheme.colors.bgCanvas) {
             Box(Modifier.fillMaxSize()) {
                 Column {
+                    if (ui.screen == BookScreen.HOME) {
+                        ImportBatchHistory(controller, chooseBook, releasePickedBook)
+                    }
                     ui.importing?.let { progress ->
                         val readingImport = ui.screen == BookScreen.READER && progress.recognizing &&
                             progress.bookId != null && progress.bookId == ui.book?.id

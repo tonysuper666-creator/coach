@@ -20,6 +20,7 @@ internal data class BookImportNotice(
     val message: String,
     /** Books this notice just imported; more than one lets the toast offer 合并成课程 / 建成书单. */
     val bookIds: List<String> = emptyList(),
+    val failures: List<String> = emptyList(),
 )
 internal class BookImportCancelled : CancellationException()
 

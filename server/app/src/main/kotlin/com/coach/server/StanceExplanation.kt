@@ -1905,16 +1905,29 @@ internal fun buildStanceSemanticVerifyPrompt(items: List<StanceSemanticVerifyIte
         CRITICAL: For each numbered item, decide "verdict" STRICTLY and INDEPENDENTLY by comparing the Chinese statement ("sentence") against ONLY that item's own highlighted "quotes"!
         NEVER carry names, subjects, purposes, or facts from other numbered items in the list — when a reader clicks this sentence, they ONLY see this item's "quotes".
         Optional "adjacentPrev" and "adjacentNext" are UNCITED surrounding sentences NOT currently shown to the reader — NEVER count them as already cited when choosing "verdict".
+
+        MANDATORY NON-"一致" RULE (说话人或观点的归属 / 代词或「这种」「上述」的指代对象 / 列举的具体项):
+        If "sentence" relies on ANY of these three things and they appear ONLY outside "quotes", you MUST NOT classify it as "一致" — classify it as "部分" (or "相反" if contradicted):
+        1. 说话人或观点的归属 (speaker or view attribution): who spoke, who holds the view, or which specific speaker, character, or classical line/section subject the statement belongs to when that speaker/subject is NOT explicitly inside "quotes" (e.g., attributing a quote to a specific speaker when the speaker tag like 某曰/said X/he answered is outside "quotes", or naming a specific hexagram line/chapter item omitted from "quotes").
+           Allowed as "一致": generic book/author framing (原文写/书里讲/作者说/他说/他认为/他指出 without naming an unmentioned third party), book/section/commentary layer labels when quoting that section or 〈...〉 commentary note, standard glossing of a classical speaker tag already inside "quotes", obvious kinship glossing inside the same quote (e.g., "Mr. X" + "his lady"), or dialogue quotes that ALREADY include a speaker tag or direct first/second-person speech ("I remarked"/"he answered"/"he looked ... and said").
+        2. 代词或「这种」「上述」的指代对象 (pronoun or demonstrative referent):
+           - Resolving a third-person or neuter pronoun/demonstrative in "quotes" (he/him/his/she/her/it/this/that/this Principle/they/them/which/the distinction/其/之/此) into a specific named person, principle, object, or purpose NOT written inside "quotes" (e.g., resolving he/him/his/it/this into an unmentioned name, principle, item, or purpose); OR
+           - Using Chinese anaphoric demonstratives in "sentence" (这种/这类/上述/这两者/这一点/前者/后者/该人/此事) whose referent is NOT stated inside "quotes"; OR
+           - Quoting a short elliptical reply or commentary note whose target question or main passage only appears outside "quotes".
+           Allowed as "一致": translating a pronoun in "quotes" into the same generic pronoun without adding an unmentioned referent (I→他/作者, he→他, she→她, we→我们).
+        3. 列举的具体项 (enumerated specific items): every specific listed item, category, sub-point, condition, or concrete detail stated in "sentence" MUST appear inside "quotes" (e.g., listing 3 items when "quotes" only covers 2, or a quote truncated mid-phrase before the stated detail).
+
         Classify each item as EXACTLY ONE of:
-        - "一致": Every factual claim, named person/character, pronoun referent, purpose, speaking tone, object/agent-patient direction (施受关系), negation, scope, and causal/conditional relation in "sentence" is directly supported by this item's "quotes" ALONE. Faithful Chinese translation of English or standard glossing of Classical Chinese terms (or framing with 原文写/书里讲/作者说) counts as "一致".
-        - "部分": The core topic aligns with "quotes", but "sentence" states a specific person/character, pronoun referent (e.g. translating He/him/his/she/it/this/that/in which/this obscure problem into a specific name, item, or purpose like 哥哥/伙食费/学习/变异与相互适应/曾子), frequency/framing, speaking tone/attribution tag, cross-page first half, truncated continuation, widened scope, or unstated causal/conditional link (因为/所以/使/导致/从而) that is NOT explicitly present in this item's "quotes" alone.
+        - "一致": Every factual claim, speaker/view attribution, named person/character, pronoun or demonstrative referent, enumerated specific item, purpose, speaking tone, object/agent-patient direction (施受关系), negation, scope, and causal/conditional relation in "sentence" is completely supported by this item's "quotes" ALONE. Faithful Chinese translation of English or standard glossing of Classical Chinese terms counts as "一致".
+        - "部分": The core topic aligns with "quotes", but "sentence" relies on a speaker/view attribution (说话人或观点的归属), a pronoun or demonstrative referent (代词或「这种」「上述」的指代对象), an enumerated specific item (列举的具体项), frequency/framing, speaking tone, cross-page first half, truncated continuation, widened scope, or unstated causal/conditional link (因为/所以/使/导致/从而) that is NOT explicitly present in this item's "quotes" alone.
         - "相反": "sentence" contradicts or reverses "quotes" — including flipping subject/object or agent/patient direction (施受颠倒, e.g., classical passive 不X乎Y paraphrased as active 不去X掉Y), reversing negation/polarity, reversing direction/trend, or asserting a factual claim directly negated by "quotes".
+
         For EVERY item, ALSO return "need" ("prev", "next", or "none"):
         - When "verdict" is "一致" or "相反", ALWAYS set "need": "none".
-        - When "verdict" is "部分":
-          - Set "need": "prev" if adding the immediately preceding sentence ("adjacentPrev", or the sentence before a mid-sentence/pronoun-led quote) supplies the missing subject, person, referent, purpose, frequency, or cross-page opening so "sentence" becomes fully supported.
-          - Set "need": "next" if adding the immediately following sentence or continuation ("adjacentNext", or text after a truncated quote or dialogue end) supplies the missing tone, attribution, detail, or continuation so "sentence" becomes fully supported.
-          - Set "need": "none" if neither the preceding nor the following sentence supplies the missing claim (for example, invented causality, widened scope, or unsupported speculation).
+        - When "verdict" is "部分", choose "prev" or "next" based on whether the missing content is in the preceding text or the following text:
+          - Set "need": "prev" when the missing speaker/view attribution, pronoun/demonstrative referent, enumerated item, subject, purpose, frequency, or cross-page opening is in the preceding text ("adjacentPrev" supplies it, or "adjacentPrev" is omitted and the quote begins mid-sentence, with a pronoun, or without its speaker). If "adjacentPrev" is shown and is only a bare rhetorical question or a line that still cannot supply the missing name, speaker, or subject, set "need": "none".
+          - Set "need": "next" when the missing speaker/view attribution, referent, enumerated item, tone, detail, or truncated continuation is in the following text ("adjacentNext" supplies it, or "adjacentNext" is omitted and the quote ends mid-sentence/truncated).
+          - Set "need": "none" ONLY when neither the preceding nor the following sentence can supply the missing content (前后句都补不上) — for example, the book does not express that meaning at all, "sentence" adds invented causality/widened scope/speculation, or "adjacentPrev"/"adjacentNext" cannot supply the missing speaker, referent, or enumerated item.
         Output STRICT JSON ONLY (first character MUST be {, no markdown fences, no commentary):
         {"verdicts":[{"index":1,"verdict":"一致","need":"none"},{"index":2,"verdict":"部分","need":"prev"}]}
         Include one entry for every supplied index, using ONLY "一致", "部分", or "相反" for "verdict" and "prev", "next", or "none" for "need".
@@ -1968,13 +1981,14 @@ internal fun parseStanceSemanticVerdicts(
 }
 
 /**
- * 将逐句语义复核结果应用到已通过程序关卡的 [CheckedStanceResult]（TON-2009 第 2 步 / TON-2016 第 2 步）：
+ * 将逐句语义复核结果应用到已通过程序关卡的 [CheckedStanceResult]（TON-2009 第 2 步 / TON-2016 第 2 步 / TON-2020 收口）：
  * - 「相反」：直接丢句并计入 `droppedSentences`，日志只记原因码和已核验的 anchor 编号；
  * - 「部分」且 `need=prev/next`：若相邻整句/续文在本次发送块与阅读进度之内，自动补入 `citations` 一起高亮并计作「一致」；
  *   补不了时：`dropUnexpandableNeed=true`（选段提问与讲解的生产路径，TON-2016 收口规则）直接丢句、计入 `droppedSentences`，
  *   日志记 `PARTIAL_UNEXPANDED_<NEED>_DROP`；否则照旧算「部分」（并计入 `partialSentences`、写原因码与 anchor 日志）；
- *   丢到整题无「本书」句时落到现有兜底句 `noBookNotice`；
- * - 「部分」且 `need=none`：保留该句，计入 `partialSentences` 并写服务端日志；
+ * - 「部分」且 `need=none`：`dropPartialNone=true`（TON-2020 收口规则）直接丢句、计入 `droppedSentences`，
+ *   日志记 `PARTIAL_NONE_DROP`；否则保留该句，计入 `partialSentences` 并写服务端日志；
+ * - 丢到整题无「本书」句时落到现有兜底句 `noBookNotice`；
  * - 「一致」或缺失条目：保留原句。
  */
 internal fun applyStanceSemanticVerdicts(
@@ -1985,6 +1999,7 @@ internal fun applyStanceSemanticVerdicts(
     effectiveReadThroughPage: Int? = null,
     strictSinglePageOnly: Boolean = false,
     dropUnexpandableNeed: Boolean = false,
+    dropPartialNone: Boolean = false,
     onVerifyLog: (String) -> Unit = STANCE_DROP_LOG::info,
 ): CheckedStanceResult {
     val knownAnchors = pack.byAnchor.keys
@@ -2047,6 +2062,16 @@ internal fun applyStanceSemanticVerdicts(
                             formatStanceVerifyLog(
                                 result.stance,
                                 "PARTIAL_UNEXPANDED_${entry.need.name}_DROP",
+                                sent.anchors,
+                                knownAnchors,
+                            ),
+                        )
+                        dropped++
+                    } else if (dropPartialNone && entry.need == StanceAdjacentNeed.NONE) {
+                        onVerifyLog(
+                            formatStanceVerifyLog(
+                                result.stance,
+                                "PARTIAL_NONE_DROP",
                                 sent.anchors,
                                 knownAnchors,
                             ),

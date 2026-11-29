@@ -8,10 +8,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -28,7 +30,9 @@ import com.coach.desktop.WindowsTextbookHost
 import com.coach.ui.CoachTheme
 import com.coach.ui.v7.LocalV7ReducedMotion
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -37,12 +41,39 @@ import kotlinx.serialization.json.put
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class StudyModeInteractionRegressionTest {
+
+    /**
+     * Wait for async `PageExplanation` IO work above the map surface to finish and for the target
+     * node's bounds to settle before scrolling and clicking, preventing mid-click layout shifts
+     * from cancelling Compose `clickable` gestures.
+     */
+    private fun ComposeUiTest.clickAfterCompanionSettle(tag: String) {
+        var stableBounds: androidx.compose.ui.geometry.Rect? = null
+        waitUntil(timeoutMillis = 10_000) {
+            val loadingDone = onAllNodesWithText("正在讲解这一页…").fetchSemanticsNodes().isEmpty() &&
+                onAllNodesWithText("正在打开讲解…").fetchSemanticsNodes().isEmpty()
+            val node = runCatching { onNodeWithTag(tag).fetchSemanticsNode() }.getOrNull()
+            if (!loadingDone || node == null) {
+                stableBounds = null
+                return@waitUntil false
+            }
+            val currentBounds = node.boundsInRoot
+            val settled = stableBounds == currentBounds
+            stableBounds = currentBounds
+            settled
+        }
+        waitForIdle()
+        onNodeWithTag(tag).performScrollTo().performClick()
+        waitForIdle()
+    }
 
     private open class FakeStudyExplainer(
         home: Path,
@@ -328,11 +359,10 @@ class StudyModeInteractionRegressionTest {
                         }
                     }
                 }
-                waitUntil(timeoutMillis = 5_000) { runCatching { onNodeWithTag("book-map-section-0").assertExists() }.isSuccess }
-                onNodeWithTag("book-map-section-0").performScrollTo().performClick()
+                clickAfterCompanionSettle("book-map-section-0")
                 assertEquals(178, jumpedPage, "Missing pdfPage in batch section must resolve to section p.178, never p.1")
 
-                onNodeWithTag("book-map-section-1").performScrollTo().performClick()
+                clickAfterCompanionSettle("book-map-section-1")
                 assertEquals(189, jumpedPage, "Section 8.2 must jump to its real start page p.189, never p.1")
             }
         } finally {
@@ -613,11 +643,7 @@ exchangeable value of all commodities."""
                         }
                     }
                 }
-                waitUntil(timeoutMillis = 5_000) {
-                    runCatching { onNodeWithTag("book-map-claim-jump-0").assertExists() }.isSuccess
-                }
-                onNodeWithTag("book-map-claim-jump-0").performScrollTo().performClick()
-                waitForIdle()
+                clickAfterCompanionSettle("book-map-claim-jump-0")
 
                 assertEquals(1, receivedAnchors.size)
                 val clicked = receivedAnchors.single()
@@ -756,10 +782,7 @@ exchangeable value of all commodities."""
                     onNodeWithTag("immersive-companion-toggle").performClick()
                     waitForIdle()
                 }
-                waitUntil(timeoutMillis = 10_000) {
-                    runCatching { onNodeWithTag("book-map-claim-jump-0").assertExists() }.isSuccess
-                }
-                onNodeWithTag("book-map-claim-jump-0").performScrollTo().performClick()
+                clickAfterCompanionSettle("book-map-claim-jump-0")
                 waitUntil(timeoutMillis = 10_000) {
                     onAllNodes(SemanticsMatcher.keyIsDefined(BookPageSources)).fetchSemanticsNodes().any { node ->
                         val text = node.config[SemanticsProperties.Text].firstOrNull() ?: return@any false
@@ -769,7 +792,7 @@ exchangeable value of all commodities."""
                         }
                     }
                 }
-                onNodeWithTag("book-map-claim-jump-1").performScrollTo().performClick()
+                clickAfterCompanionSettle("book-map-claim-jump-1")
                 waitUntil(timeoutMillis = 10_000) {
                     onAllNodes(SemanticsMatcher.keyIsDefined(BookPageSources)).fetchSemanticsNodes().any { node ->
                         val text = node.config[SemanticsProperties.Text].firstOrNull() ?: return@any false
@@ -778,6 +801,217 @@ exchangeable value of all commodities."""
                                 text.text.substring(span.start, span.end).contains("variety", ignoreCase = true)
                         }
                     }
+                }
+            }
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bookMapConsecutiveSectionAndClaimClicksDeliverExactCallbacksUnderIoLatency() {
+        val root = Files.createTempDirectory("book-map-consecutive-io-")
+        try {
+            val (library, book, _) = seed24ChapterLibrary(root)
+            val ch8FirstIdx = book.lessons.indexOfFirst { it.id == "ch-8-1" }
+            val packJson = """{"chapterNum":8,"chapterTitle":"8.1 Core Model 8","oneLiner":"第八章核心结论","coreClaims":[{"claim":"核心论断","importance":"CORE","pdfPage":180,"quoteAnchor":"adverse selection and risk pooling"}],"sections":[{"sectionTitle":"8.1 Core Model 8","summary":"基础定义","skipUnlessExam":false},{"sectionTitle":"8.2 Empirical Evidence 8","summary":"实证检验","skipUnlessExam":false,"pdfPage":1}]}"""
+            StudyModeStore.saveModePackJson(
+                library = library,
+                bookId = book.id,
+                chapterNum = 8,
+                mode = BookStudyMode.BOOK_MAP,
+                detailLevel = ExplainDetailLevel.BRIEF,
+                explainLang = ExplainLanguage.BILINGUAL,
+                inquiryQuestion = "",
+                packJson = packJson,
+            )
+
+            val sectionJumps = mutableListOf<Int>()
+            val claimAnchors = mutableListOf<BookCompanionAnchor>()
+            val explainer = object : FakeStudyExplainer(root, library) {
+                override suspend fun explainLesson(blocks: List<SourceBlock>, bookPages: Int, requestId: String): ExplainResult {
+                    withContext(Dispatchers.IO) { Thread.sleep(25) }
+                    return super.explainLesson(blocks, bookPages, requestId)
+                }
+            }
+
+            runSkikoComposeUiTest(size = Size(820f, 1050f)) {
+                var pref by mutableStateOf(
+                    BookStudyPreference(
+                        bookId = book.id,
+                        mode = BookStudyMode.BOOK_MAP,
+                        userLocked = true,
+                        detailLevel = ExplainDetailLevel.BRIEF,
+                        explainLang = ExplainLanguage.BILINGUAL,
+                    ),
+                )
+                setContent {
+                    CoachTheme(false) {
+                        CompositionLocalProvider(LocalReadingAiExplain provides true, LocalV7ReducedMotion provides true) {
+                            SingleBookCompanionPanel(
+                                book = book,
+                                currentPage = 180,
+                                currentSectionIndex = ch8FirstIdx,
+                                explainer = explainer,
+                                library = library,
+                                draft = ChapterPracticeDraft(bookId = book.id, tocNodeId = "ch-8-1", page = 180),
+                                onDraftChange = {},
+                                onOpenAnchor = { claimAnchors += it },
+                                studyPreference = pref,
+                                onUpdateStudyPreference = { next, _ -> pref = next },
+                                onJumpPage = { sectionJumps += it },
+                                onCommitQuizAnswer = { _, _, _, _ -> },
+                                onAskAboutText = {},
+                                onOpenLogin = {},
+                            )
+                        }
+                    }
+                }
+
+                clickAfterCompanionSettle("book-map-section-0")
+                assertEquals(listOf(178), sectionJumps)
+
+                clickAfterCompanionSettle("book-map-section-1")
+                assertEquals(listOf(178, 189), sectionJumps)
+
+                clickAfterCompanionSettle("book-map-claim-jump-0")
+                assertEquals(1, claimAnchors.size)
+                val anchor = claimAnchors.single()
+                assertEquals(180, anchor.pdfPage)
+                assertTrue(anchor.startUtf16 > 0 && anchor.endUtf16 > anchor.startUtf16, "Expected non-zero UTF-16 offsets: $anchor")
+                assertEquals(
+                    book.page(180)!!.text.substring(anchor.startUtf16, anchor.endUtf16),
+                    anchor.quoteAnchor,
+                )
+            }
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bookMapLiveWindowSectionAndClaimClickNavigationAcrossPages() {
+        val root = Files.createTempDirectory("book-map-live-sec-claim-")
+        try {
+            val libDir = Files.createDirectories(root.resolve("lib"))
+            val library = TextbookLibrary(libDir)
+            val epubPath = root.resolve("sample4.epub")
+            val bodyPad = "Insurance contracts balance risk pooling against moral hazard and adverse selection across heterogeneous buyers."
+            ZipOutputStream(Files.newOutputStream(epubPath)).use { zip ->
+                zip.putNextEntry(ZipEntry("mimetype"))
+                zip.write("application/epub+zip".toByteArray())
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("META-INF/container.xml"))
+                zip.write("""<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""".toByteArray())
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("OEBPS/content.opf"))
+                zip.write("""<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Economics Sample</dc:title></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="p0" href="p0.xhtml" media-type="application/xhtml+xml"/><item id="p1" href="p1.xhtml" media-type="application/xhtml+xml"/><item id="p2" href="p2.xhtml" media-type="application/xhtml+xml"/><item id="p3" href="p3.xhtml" media-type="application/xhtml+xml"/><item id="p4" href="p4.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="p0"/><itemref idref="p1"/><itemref idref="p2"/><itemref idref="p3"/><itemref idref="p4"/></spine></package>""".toByteArray())
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("OEBPS/nav.xhtml"))
+                zip.write("""<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol><li><a href="p1.xhtml#s1">1 Chapter One</a><ol><li><a href="p1.xhtml#s1">1.1 Core Model</a></li><li><a href="p4.xhtml#s2">1.2 Empirical Evidence</a></li></ol></li></ol></nav></body></html>""".toByteArray())
+                zip.closeEntry()
+                val p0Paras = (1..20).joinToString("") { "<p>Front matter preface paragraph $it.</p>" }
+                val p1Paras = (1..22).joinToString("") { "<p>Section 1.1 paragraph $it: $bodyPad</p>" }
+                val p2Paras = (1..24).joinToString("") { "<p>Page two paragraph $it: $bodyPad</p>" }
+                val p3Paras = (1..24).joinToString("") { "<p>Page three paragraph $it: $bodyPad</p>" }
+                val p4Paras = (1..22).joinToString("") { "<p>Section 1.2 paragraph $it: $bodyPad</p>" }
+                zip.putNextEntry(ZipEntry("OEBPS/p0.xhtml"))
+                zip.write("""<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Preface</p>$p0Paras</body></html>""".toByteArray())
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("OEBPS/p1.xhtml"))
+                zip.write("""<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><h1 id="s1">1.1 Core Model</h1><p>Adverse selection model causes market unraveling in insurance.</p>$p1Paras</body></html>""".toByteArray())
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("OEBPS/p2.xhtml"))
+                zip.write("""<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body>$p2Paras</body></html>""".toByteArray())
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("OEBPS/p3.xhtml"))
+                zip.write("""<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body>$p3Paras</body></html>""".toByteArray())
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("OEBPS/p4.xhtml"))
+                zip.write("""<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><h1 id="s2">1.2 Empirical Evidence</h1><p>Empirical insurance demand elasticity estimates confirm sorting.</p>$p4Paras</body></html>""".toByteArray())
+                zip.closeEntry()
+            }
+
+            val book = library.importBook(epubPath)
+            assertTrue(book.lessons.size >= 2, "Expected distinct section lessons, got ${book.lessons.map { "${it.id}:${it.firstPage}-${it.lastPage}" }}")
+            val sec1Page = book.lessons.first { it.title.contains("1.1") }.firstPage
+            val sec2Page = book.lessons.first { it.title.contains("1.2") }.firstPage
+            assertTrue(sec1Page > 1 && sec2Page > sec1Page, "Expected sec1Page>1 and sec2Page>sec1Page, got $sec1Page..$sec2Page")
+            val chPos = StudyModeChapterNumbering.resolve(book, sec1Page, sec1Page)
+            val packJson = """{"chapterNum":${chPos.chapterNumber},"chapterTitle":"1 Chapter One","oneLiner":"Core insurance model","coreClaims":[{"claim":"Adverse selection","importance":"CORE","pdfPage":$sec1Page,"quoteAnchor":"Adverse selection model causes market unraveling in insurance."},{"claim":"Empirical sorting","importance":"SUPPORTING","pdfPage":$sec2Page,"quoteAnchor":"Empirical insurance demand elasticity estimates confirm sorting."}],"sections":[{"sectionTitle":"1.1 Core Model","summary":"Model","skipUnlessExam":false},{"sectionTitle":"1.2 Empirical Evidence","summary":"Evidence","skipUnlessExam":false,"pdfPage":1}]}"""
+            StudyModeStore.save(
+                library,
+                BookStudyPreference(
+                    bookId = book.id,
+                    mode = BookStudyMode.BOOK_MAP,
+                    userLocked = true,
+                    detailLevel = ExplainDetailLevel.BRIEF,
+                    explainLang = ExplainLanguage.BILINGUAL,
+                ),
+            )
+            StudyModeStore.saveModePackJson(
+                library = library,
+                bookId = book.id,
+                chapterNum = chPos.chapterNumber,
+                mode = BookStudyMode.BOOK_MAP,
+                detailLevel = ExplainDetailLevel.BRIEF,
+                explainLang = ExplainLanguage.BILINGUAL,
+                inquiryQuestion = "",
+                packJson = packJson,
+            )
+            ReadingSettings(libDir).chooseSectionSummary(false)
+            val controller = TextbookController(library)
+            runBlocking<Unit> {
+                controller.load()
+                controller.openBook(book.id, targetPage = sec1Page)
+            }
+            val explainer = FakeStudyExplainer(root, library)
+
+            runSkikoComposeUiTest(size = Size(1360f, 900f), density = Density(1f)) {
+                setContent {
+                    CompositionLocalProvider(LocalReadingAiExplain provides true, LocalV7ReducedMotion provides true) {
+                        WindowsTextbookHost(controller = controller, bookExplainer = explainer, chooseBook = { null })
+                    }
+                }
+                waitUntil(timeoutMillis = 15_000) {
+                    onAllNodes(SemanticsMatcher.keyIsDefined(BookPageSources)).fetchSemanticsNodes().isNotEmpty()
+                }
+                if (runCatching { onNodeWithTag("single-book-companion").assertExists() }.isFailure) {
+                    onNodeWithTag("textbook-reader").performKeyInput { pressKey(Key.Tab) }
+                    onNodeWithTag("immersive-companion-toggle").performClick()
+                    waitForIdle()
+                }
+
+                clickAfterCompanionSettle("book-map-section-1")
+                waitUntil(timeoutMillis = 5_000) { controller.state.value.page == sec2Page }
+                assertEquals(sec2Page, controller.state.value.page)
+
+                clickAfterCompanionSettle("book-map-section-0")
+                waitUntil(timeoutMillis = 5_000) { controller.state.value.page == sec1Page }
+                assertEquals(sec1Page, controller.state.value.page)
+
+                clickAfterCompanionSettle("book-map-claim-jump-1")
+                waitUntil(timeoutMillis = 10_000) {
+                    controller.state.value.page == sec2Page &&
+                        onAllNodes(SemanticsMatcher.keyIsDefined(BookPageSources)).fetchSemanticsNodes().any { node ->
+                            val text = node.config[SemanticsProperties.Text].firstOrNull() ?: return@any false
+                            text.spanStyles.any { span ->
+                                span.item.background != Color.Unspecified &&
+                                    text.text.substring(span.start, span.end).contains("Empirical insurance", ignoreCase = true)
+                            }
+                        }
+                }
+
+                clickAfterCompanionSettle("book-map-claim-jump-0")
+                waitUntil(timeoutMillis = 10_000) {
+                    controller.state.value.page == sec1Page &&
+                        onAllNodes(SemanticsMatcher.keyIsDefined(BookPageSources)).fetchSemanticsNodes().any { node ->
+                            val text = node.config[SemanticsProperties.Text].firstOrNull() ?: return@any false
+                            text.spanStyles.any { span ->
+                                span.item.background != Color.Unspecified &&
+                                    text.text.substring(span.start, span.end).contains("Adverse selection", ignoreCase = true)
+                            }
+                        }
                 }
             }
         } finally {

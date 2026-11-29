@@ -907,4 +907,89 @@ class CollectionQaStanceTest {
         assertTrue(retryPromptSchema.contains("commentator"))
         assertEquals(listOf("PARAGRAPH_FIELDS"), res2.getValue("gate").jsonObject.getValue("rejects").jsonArray.map { it.jsonPrimitive.content })
     }
+
+    @Test
+    fun rawJsonContainingTripleBackticksInTextSucceedsInSingleCall() = runBlocking {
+        val lunyuPage = "學而時習之，不亦說乎？"
+        val classicBooks = buildJsonArray {
+            add(buildJsonObject {
+                put("bookId", "book-lunyu")
+                put("title", "論語")
+                put("defaultStance", "classic")
+                put("guards", JsonArray(emptyList()))
+            })
+        }
+        var calls = 0
+        val transport = object : CollectionQaTransport {
+            override suspend fun ask(systemPrompt: String, userPrompt: String, friend: String?, device: String?, maxTokens: Int): CollectionQaTransportReply {
+                calls++
+                val payload = """{"paragraphs":[{"layer":"outside","bookId":"book-lunyu","kind":"注家读法","text":"朱熹把「習」解释为```鸟数飞也```，强调反复练习直到纯熟。"}],"boundary":null}"""
+                return CollectionQaTransportReply(payload, "stub", 10, 10, 1, 2)
+            }
+        }
+        val req = buildJsonObject {
+            put("collectionId", "__virtual_read_library__")
+            put("collectionKind", "BOOKLIST")
+            put("stance", "classic")
+            put("question", "在《論語》（學而時習之）里，朱熹怎么解释「習」？")
+            put("bookStances", classicBooks)
+            put("blocks", buildJsonArray {
+                add(buildJsonObject {
+                    put("blockId", "B1"); put("bookId", "book-lunyu"); put("docLabel", "論語"); put("page", 1); put("text", lunyuPage)
+                })
+            })
+        }
+        val res = CollectionQaService(transport).ask(req)
+        assertEquals(1, calls)
+        assertFalse(res.getValue("insufficientEvidence").jsonPrimitive.boolean)
+        assertTrue(res.getValue("gate").jsonObject.getValue("rejects").jsonArray.isEmpty())
+        val layer = res.getValue("layers").jsonArray.single().jsonObject
+        assertTrue(layer.getValue("text").jsonPrimitive.content.contains("```鸟数飞也```"))
+    }
+
+    @Test
+    fun missingRequiredSchemaFieldsRejectAndNameMissingFieldOnRetry() = runBlocking {
+        val lunyuPage = "學而時習之，不亦說乎？"
+        val classicBooks = buildJsonArray {
+            add(buildJsonObject {
+                put("bookId", "book-lunyu")
+                put("title", "論語")
+                put("defaultStance", "classic")
+                put("guards", JsonArray(emptyList()))
+            })
+        }
+        val req = buildJsonObject {
+            put("collectionId", "__virtual_read_library__")
+            put("collectionKind", "BOOKLIST")
+            put("stance", "classic")
+            put("question", "在《論語》（學而時習之）里，朱熹怎么解释「習」？")
+            put("bookStances", classicBooks)
+            put("blocks", buildJsonArray {
+                add(buildJsonObject {
+                    put("blockId", "B1"); put("bookId", "book-lunyu"); put("docLabel", "論語"); put("page", 1); put("text", lunyuPage)
+                })
+            })
+        }
+        val cases = listOf(
+            Triple("""{"boundary":null}""", "ROOT_FIELDS", "SCHEMA_MISSING_PARAGRAPHS"),
+            Triple("""{"paragraphs":[{"layer":"outside","kind":"注家读法"}],"boundary":null}""", "PARAGRAPH_TEXT", "SCHEMA_PARA_MISSING_TEXT"),
+            Triple("""{"paragraphs":[{"layer":"book","bookId":"book-lunyu"}],"boundary":null}""", "PARAGRAPH_FIELDS", "SCHEMA_BOOK_MISSING_SENTENCES"),
+        )
+        for ((badPayload, expectedReason, expectedCategory) in cases) {
+            var retryPrompt = ""
+            val transport = object : CollectionQaTransport {
+                var call = 0
+                override suspend fun ask(systemPrompt: String, userPrompt: String, friend: String?, device: String?, maxTokens: Int): CollectionQaTransportReply {
+                    call++
+                    if (call == 2) retryPrompt = userPrompt
+                    val payload = if (call == 1) badPayload else """{"paragraphs":[{"layer":"outside","bookId":"book-lunyu","kind":"注家读法","text":"朱熹把「習」解释为「鸟数飞也」。"}],"boundary":null}"""
+                    return CollectionQaTransportReply(payload, "stub", 10, 10, 1, 2)
+                }
+            }
+            val res = CollectionQaService(transport).ask(req)
+            assertFalse(res.getValue("insufficientEvidence").jsonPrimitive.boolean)
+            assertTrue(retryPrompt.contains(expectedCategory), "Expected $expectedCategory in retry prompt")
+            assertEquals(listOf(expectedReason), res.getValue("gate").jsonObject.getValue("rejects").jsonArray.map { it.jsonPrimitive.content })
+        }
+    }
 }

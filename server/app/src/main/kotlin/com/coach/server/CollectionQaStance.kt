@@ -241,11 +241,13 @@ internal object CollectionQaStanceEngine {
         if (!unwrapped.startsWith("```") && unwrapped != clean) {
             return unwrapped
         }
-        val fencedMatches = fencedCodeBlockRegex.findAll(clean).map { it.groupValues[1].trim() }.toList()
-        if (fencedMatches.isNotEmpty()) {
-            return fencedMatches.firstOrNull { "\"paragraphs\"" in it && '{' in it }
-                ?: fencedMatches.firstOrNull { '{' in it }
-                ?: fencedMatches.first()
+        if (!clean.startsWith("{")) {
+            val fencedMatches = fencedCodeBlockRegex.findAll(clean).map { it.groupValues[1].trim() }.toList()
+            if (fencedMatches.isNotEmpty()) {
+                return fencedMatches.firstOrNull { "\"paragraphs\"" in it && '{' in it }
+                    ?: fencedMatches.firstOrNull { '{' in it }
+                    ?: fencedMatches.first()
+            }
         }
         if (clean.startsWith("```")) {
             return clean.replaceFirst(leadingFenceRegex, "").removeSuffix("```").trim()
@@ -336,14 +338,24 @@ internal object CollectionQaStanceEngine {
     }
 
     private fun parseRootJsonObjectDiagnosed(payload: String): JsonParseResult {
-        if (payload.isBlank()) {
+        val clean = payload.trimStart('\uFEFF').trim()
+        if (clean.isEmpty()) {
             return JsonParseResult(
                 null,
                 "JSON_EMPTY",
                 "Response was empty. Output one valid JSON object starting with { and ending with }.",
             )
         }
-        val stripped = stripJsonCodeFences(payload)
+        // Try parsing bare JSON first so triple backticks inside valid string values never trigger fence stripping.
+        val rawDirect = runCatching { json.parseToJsonElement(clean) }
+        rawDirect.getOrNull()?.let { el ->
+            return if (el is JsonObject) {
+                JsonParseResult(el, "OK", "")
+            } else {
+                JsonParseResult(null, "JSON_NOT_OBJECT", "Root JSON value must be a JSON object {...}, not an array or primitive.")
+            }
+        }
+        val stripped = stripJsonCodeFences(clean)
         if (stripped.isBlank()) {
             return JsonParseResult(
                 null,

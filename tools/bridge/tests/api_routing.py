@@ -16,7 +16,7 @@ import zlib
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from api_budget import CreditLedger, Denied, atomic_json, micros
 from grant_fixture import fund, use_up
-from api_route import ApiRouter, ApiFailure, CONFIG, cost, image_token_bound, route, vendor
+from api_route import ApiRouter, ApiFailure, CONFIG, INTERACTIVE_TASKS, cost, fallback_model, image_token_bound, route, vendor
 import httpx
 import subscription_bridge as bridge
 
@@ -597,6 +597,11 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("chapter_open_question", tasks)
         self.assertIn("chapter_open_question", bridge.BATCH_TASKS)
         self.assertEqual("claude-haiku-5-5", route("chapter_open_question", "claude-haiku-5-5"))
+        self.assertIn("COLLECTION_QA_EXPAND", tasks)
+        self.assertIn("COLLECTION_QA_EXPAND", INTERACTIVE_TASKS)
+        self.assertNotIn("COLLECTION_QA_EXPAND", bridge.BATCH_TASKS)
+        self.assertEqual("claude-haiku-5-5", route("COLLECTION_QA_EXPAND", "claude-haiku-5-5"))
+        self.assertEqual("gpt-6.2-sol", fallback_model("COLLECTION_QA_EXPAND", "claude-haiku-5-5"))
         self.assertIn("course_essay_note", tasks)
         self.assertIn("course_essay_check", tasks)
         self.assertNotIn("course_essay_note", bridge.BATCH_TASKS)

@@ -343,6 +343,20 @@ interface CollectionQaTransport {
         device: String? = null,
         maxTokens: Int = 6144,
     ): CollectionQaTransportReply
+
+    suspend fun expand(
+        systemPrompt: String,
+        userPrompt: String,
+        friend: String? = null,
+        device: String? = null,
+        maxTokens: Int = 256,
+    ): CollectionQaTransportReply = ask(
+        systemPrompt = systemPrompt,
+        userPrompt = userPrompt,
+        friend = friend,
+        device = device,
+        maxTokens = maxTokens,
+    )
 }
 
 internal class CollectionQaRateLimitError(
@@ -351,8 +365,9 @@ internal class CollectionQaRateLimitError(
 ) : RuntimeException(message)
 
 /**
- * Streaming Haiku 5.5 transport via Coach Bridge (`task = "READER_SELECTION"`, `model = "claude-haiku-5-5"`).
- * Respects the bridge 95% API grant guard (`CreditLedger`) for both owner and friend traffic.
+ * Streaming Coach Bridge transport for whole-course / library Q&A (`COLLECTION_QA`) and
+ * cross-lingual query keyword expansion (`COLLECTION_QA_EXPAND` on Haiku 5.5).
+ * Respects the bridge API grant guard (`CreditLedger`) for both owner and friend traffic.
  */
 class HaikuStreamingCollectionQaTransport(
     private val bridge: BridgeClient,
@@ -363,11 +378,51 @@ class HaikuStreamingCollectionQaTransport(
         friend: String?,
         device: String?,
         maxTokens: Int,
+    ): CollectionQaTransportReply = stream(
+        systemPrompt = systemPrompt,
+        userPrompt = userPrompt,
+        friend = friend,
+        device = device,
+        maxTokens = maxTokens,
+        ownerTask = "COLLECTION_QA",
+        ownerModel = BridgeClient.GPT_62_ASTRA,
+        friendModel = BridgeClient.CLAUDE,
+        effort = null,
+    )
+
+    override suspend fun expand(
+        systemPrompt: String,
+        userPrompt: String,
+        friend: String?,
+        device: String?,
+        maxTokens: Int,
+    ): CollectionQaTransportReply = stream(
+        systemPrompt = systemPrompt,
+        userPrompt = userPrompt,
+        friend = friend,
+        device = device,
+        maxTokens = maxTokens,
+        ownerTask = "COLLECTION_QA_EXPAND",
+        ownerModel = BridgeClient.HAIKU,
+        friendModel = BridgeClient.HAIKU,
+        effort = "minimal",
+    )
+
+    private suspend fun stream(
+        systemPrompt: String,
+        userPrompt: String,
+        friend: String?,
+        device: String?,
+        maxTokens: Int,
+        ownerTask: String,
+        ownerModel: String,
+        friendModel: String,
+        effort: String?,
     ): CollectionQaTransportReply = withContext(Dispatchers.IO) {
         val started = System.nanoTime()
         var firstDeltaAtMs: Long? = null
-        val targetModel = if (friend != null) BridgeClient.CLAUDE else BridgeClient.GPT_62_ASTRA
-        val targetTask = if (friend != null) "READER_SELECTION" else "COLLECTION_QA"
+        val targetModel = if (friend != null) friendModel else ownerModel
+        val targetTask = if (friend != null) "READER_SELECTION" else ownerTask
         var servedModel = targetModel
         val buf = StringBuilder()
         val sink = object : BridgeStreamSink {
@@ -393,6 +448,7 @@ class HaikuStreamingCollectionQaTransport(
                 system = systemPrompt,
                 user = userPrompt,
                 stream = true,
+                effort = effort,
                 background = false,
                 maxTokens = maxTokens,
                 friendId = friend?.let(::friendId),
@@ -724,7 +780,7 @@ class CollectionQaService(
             }
             append("Chinese Question: ").append(question)
         }
-        val reply = transport.ask(
+        val reply = transport.expand(
             systemPrompt = EXPAND_QUERY_SYSTEM,
             userPrompt = userPrompt,
             friend = friend,

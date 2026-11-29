@@ -165,6 +165,7 @@ internal data class BookPaginationInputs(
     val tocNodes: List<BookTocNode> = emptyList(),
     val openerExtraHeightPx: Int = 0,
     val bodyStart: BookPageAnchor? = null,
+    val keepTogether: BookPageSlice? = null,
 )
 
 @Stable
@@ -302,6 +303,7 @@ internal fun BookPageView(
     links: EpubLinks = EpubLinks.NONE,
     onFollowLink: ((BookPageAnchor) -> Unit)? = null,
     onSelectTextBounds: ((Rect?) -> Unit)? = null,
+    focusedPassage: BookPassage? = null,
 ) {
     var preview by remember(book.id, libraryDirectory) { mutableStateOf<BookFigurePreview?>(null) }
     preview?.let { figure ->
@@ -454,8 +456,21 @@ internal fun BookPageView(
         }
         val tocForLayout = if (pdf) emptyList() else book.tocNodes
         val bodyStart = if (windowsPaged) book.bodyStart else null
-        val inputs = BookPaginationInputs(layoutPages, widthPx, bodyHeight, typography, tableRows,
+        val geometry = BookPaginationInputs(layoutPages, widthPx, bodyHeight, typography, tableRows,
             density, layoutDirection, fontResolver, pdf, immersive, tocForLayout, openerExtraHeightPx, bodyStart)
+        val inputs = remember(state, geometry, focusedPassage, scrolling) {
+            val passage = focusedPassage?.takeIf { !scrolling && it.book == book.id } ?: return@remember geometry
+            // A new citation on an already measured sheet only changes the paint overlay.
+            state.completedPagination?.let { (previousInputs, pages) ->
+                if (previousInputs.copy(keepTogether = null) == geometry && pages.isNotEmpty()) {
+                    val sheet = pages[pages.pageContaining(BookPageAnchor(passage.page, passage.start))]
+                    if (sheet.sources.any { it.importPage == passage.page && it.startUtf16 <= passage.start && passage.end <= it.endUtf16 }) {
+                        return@remember previousInputs
+                    }
+                }
+            }
+            geometry.copy(keepTogether = BookPageSlice(passage.page, passage.start, passage.end))
+        }
         val basePages = if (backgroundLayout) {
             var fullPages by remember(state, inputs) {
                 mutableStateOf(state.completedPagination?.takeIf { it.first == inputs }?.second)
@@ -492,6 +507,7 @@ internal fun BookPageView(
                                 forceAuthoritativeTocHeadings = window.authoritativeTocHeadings,
                                 openerExtraHeightPx = openerExtraHeightPx,
                                 bodyStart = bodyStart,
+                                keepTogether = inputs.keepTogether,
                             ) { context.ensureActive() }
                     }
                     localRange = window.pages.first().number..window.pages.last().number
@@ -510,6 +526,7 @@ internal fun BookPageView(
                             layoutPages, widthPx, bodyHeight, emptyMap(), tableRows, tocForLayout,
                             openerExtraHeightPx = openerExtraHeightPx,
                             bodyStart = bodyStart,
+                            keepTogether = inputs.keepTogether,
                         ) { context.ensureActive() }
                 }
                 state.completedPagination = inputs to laidOut
@@ -520,7 +537,7 @@ internal fun BookPageView(
         } else remember(inputs) {
             BookPageLayouter(measurer, density, typography, pdf, immersive)
                 .layout(layoutPages, widthPx, bodyHeight, emptyMap(), tableRows, tocForLayout,
-                    openerExtraHeightPx = openerExtraHeightPx, bodyStart = bodyStart)
+                    openerExtraHeightPx = openerExtraHeightPx, bodyStart = bodyStart, keepTogether = inputs.keepTogether)
         }
         val pages = remember(basePages, highlights, typography.highlight) {
             basePages?.applyBookHighlights(highlights, typography.highlight)

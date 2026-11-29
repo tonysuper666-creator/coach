@@ -1836,6 +1836,7 @@ internal fun TextbookReader(
                     }
                     BookPageView(
                         book, paging, ranges, turnLayout, libraryDirectory = library.directory,
+                        focusedPassage = passageJump,
                         modifier = if (companionOpen) Modifier.align(Alignment.Center).widthIn(max = 720.dp) else Modifier.fillMaxSize(),
                         turnStyle = turnStyle, readMode = readMode, onOpenTableRow = openPassage,
                         onLoadPdfVisuals = if (originalPdf) onLoadPdfVisuals else null,

@@ -11,6 +11,27 @@ import kotlin.test.*
 
 @OptIn(ExperimentalTestApi::class)
 class BookPageLayoutTest {
+    @Test fun rereadKeepsAFittingCitationOnOneSheetAndLetsLongerPassagesFlow() = runSkikoComposeUiTest(density = Density(1f)) {
+        val raw = "The instrument records each change in pressure. ".repeat(65)
+        val source = listOf(BookPage(4, raw))
+        setContent { CoachTheme {
+            val type = BookPageTypography(MaterialTheme.typography.bodyLarge, SpanStyle(), SpanStyle(), 40.sp, 32.sp, 12.sp, 32.sp)
+            val layouter = BookPageLayouter(rememberTextMeasurer(), LocalDensity.current, type)
+            val ordinary = layouter.layout(source, 360, 280)
+            val boundary = ordinary.first().sources.single().endUtf16
+            val cite = BookPageSlice(4, boundary - 63, boundary + 54)
+            val focused = layouter.layout(source, 360, 280, keepTogether = cite)
+            val target = focused.pageContaining(BookPageAnchor(4, cite.startUtf16))
+            val shown = focused[target].sources.single()
+            assertTrue(shown.startUtf16 <= cite.startUtf16 && shown.endUtf16 >= cite.endUtf16)
+            assertEquals(raw, focused.flatMap { it.sources }.joinToString("") { raw.substring(it.startUtf16, it.endUtf16) })
+            assertTrue(focused.all { it.heightPx + it.topPx <= 280 })
+            val oversized = cite.copy(endUtf16 = raw.length)
+            assertEquals(ordinary.map { it.sources }, layouter.layout(source, 360, 280, keepTogether = oversized).map { it.sources })
+        } }
+        waitForIdle()
+    }
+
     @Test fun scrollReadingLineCanFindASecondDisplayOnTheSameSheet() = runSkikoComposeUiTest(density = Density(1f)) {
         val text = "First equation. Interlude. Second equation. After."
         val blocks = listOf("First equation.", "Second equation.").mapIndexed { order, eq ->

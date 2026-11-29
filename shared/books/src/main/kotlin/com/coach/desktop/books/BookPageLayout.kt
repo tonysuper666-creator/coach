@@ -286,6 +286,7 @@ internal class BookPageLayouter(
         forceAuthoritativeTocHeadings: Boolean = false,
         openerExtraHeightPx: Int = 0,
         bodyStart: BookPageAnchor? = null,
+        keepTogether: BookPageSlice? = null,
         checkCancelled: () -> Unit = {},
     ): List<BookLaidPage> {
         require(widthPx > 0 && bodyHeightPx > 0)
@@ -294,6 +295,11 @@ internal class BookPageLayouter(
             bodyStart = bodyStart, checkCancelled = checkCancelled)
         val source = plan.source
         val starts = plan.starts
+        val citation = keepTogether?.let { range ->
+            val (base, page) = starts.firstOrNull { it.second.number == range.importPage } ?: return@let null
+            if (range.startUtf16 !in 0 until range.endUtf16 || range.endUtf16 > page.text.length) return@let null
+            base + range.startUtf16 until base + range.endUtf16
+        }
         val leadingImages = plan.leadingImages
         val chapters = plan.chapters
         fun slices(start: Int, end: Int) = starts.mapNotNull { (base, page) ->
@@ -448,8 +454,27 @@ internal class BookPageLayouter(
                     }
                     val limit = event?.let { it.at - chapter.start } ?: raw.length
                     if (start >= limit || y >= sheetHeightPx) break
-                    val fit = fitText(raw, original, model, start, limit, widthPx, sheetHeightPx - y,
-                        if (start == 0 && opener) titleInset else 0)
+                    val inset = if (start == 0 && opener) titleInset else 0
+                    var fit = fitText(raw, original, model, start, limit, widthPx, sheetHeightPx - y, inset)
+                    // Only move the cited sentence if the normal sheet cuts it and a fresh
+                    // sheet can hold it. Oversized passages and embedded figures still flow.
+                    if (citation != null && citation.first >= chapter.start + start &&
+                        chapter.start + fit.end in (citation.first + 1)..citation.last &&
+                        citation.last < chapter.start + limit
+                    ) {
+                        val from = citation.first - chapter.start
+                        val until = citation.last + 1 - chapter.start
+                        val onFreshSheet = fitText(raw, original, model, from, until, widthPx, bodyHeightPx, 0)
+                        if (onFreshSheet.end == until && onFreshSheet.height <= bodyHeightPx) {
+                            if (from > start) {
+                                fit = fitText(raw, original, model, start, from, widthPx, sheetHeightPx - y, inset)
+                            } else if (inset == 0 && onFreshSheet.height <= sheetHeightPx - y) {
+                                fit = onFreshSheet
+                            } else if (runs.isNotEmpty() || visuals.isNotEmpty()) {
+                                break
+                            }
+                        }
+                    }
                     if (fit.height > sheetHeightPx - y && (runs.isNotEmpty() || visuals.isNotEmpty())) break
                     val sources = slices(chapter.start + start, chapter.start + fit.end)
                     runs += BookTextRun(y, fit.laid.text, fit.laid.placeholders, sources, source.substring(previousTextEnd, chapter.start + start))

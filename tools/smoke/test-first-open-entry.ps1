@@ -31,12 +31,17 @@ function Note {}
 function Fail($step, $why) { throw "Step $step - $why" }
 function Pass($step, $why) { [void]$script:passes.Add($step) }
 function Find-AppWindowByTitle($prefix) { if ($script:view -eq 'picker' -and $prefix -eq $dialogTitle) { return [IntPtr]1 }; [IntPtr]::Zero }
+function Find-AppWindowsByTitle($prefix) { return ,@([IntPtr]3) }
+function Find-InstalledImportDialog($previousWindows) {
+    if ($script:view -eq 'picker') { [pscustomobject]@{ Handle = [IntPtr]4; Title = $dialogTitle } }
+}
 function Open-Step2ImportMenu($lines,$attempt) {
     if ($route -notin @('installedShelf', 'syncShelf') -or -not (Test-Step2Home $lines)) { throw 'Unexpected import menu' }
     [void]$script:clicks.Add('menu')
     $script:view = 'picker'
 }
-function Choose-File($title, $book) {
+function Choose-File($title, $book, $ExpectedDialog) {
+    if ($InstalledExe -and $ExpectedDialog -ne [IntPtr]4) { throw 'Wrong installed picker handle' }
     if ($script:view -ne 'picker' -or $title -ne $dialogTitle) { return $false }
     $script:view = if ($route -eq '1.1.1') { 'added' } elseif ($fault -in @('stripConsent', 'stripEmpty', 'syncFirstStrip', 'stripOcrCircle')) { 'stripReader' } elseif ($fault -eq 'bannerBack') { 'readerWithBanner' } elseif ($route -ne 'first' -and $fault -ne 'syncFirstTaste') { 'reader' } else {
         switch ($fault) {
@@ -186,7 +191,7 @@ function Shot($step,$tag) {
 function Replay($route, $fault, $expectedFailure, [switch]$Installed) {
     $InstalledExe = if ($Installed) { 'LearningCoach.exe' }
     $BookTitle = '测试教材'
-    $dialogTitle = if ($route -eq '1.1.1') { '上传教材' } else { '导入文件' }
+    $dialogTitle = if ($route -eq '1.1.1' -or ($Installed -and $route -eq 'installedShelf')) { '上传教材' } else { '导入文件' }
     $script:clock = [datetime]::UtcNow
     $script:view = 'home'
     $script:synced = $false

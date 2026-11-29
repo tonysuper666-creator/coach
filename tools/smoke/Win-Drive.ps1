@@ -1312,10 +1312,34 @@ function Get-ControlLabel([IntPtr]$c) {
     "$($cb.ToString())#$([WD]::GetDlgCtrlID($c))"
 }
 
+# The installed friend course uses a single-file picker owned by AWT's hidden
+# toolkit window. The local bookshelf uses the import picker on the main frame.
+function Find-InstalledImportDialog($previousWindows) {
+    foreach ($window in (Find-AppWindowsByTitle '')) {
+        if ($previousWindows.Contains($window) -or -not [WD]::IsWindowEnabled($window)) { continue }
+        $class = [Text.StringBuilder]::new(64)
+        [void][WD]::GetClassName($window, $class, $class.Capacity)
+        if ($class.ToString() -ne '#32770') { continue }
+        $title = [Text.StringBuilder]::new(256)
+        [void][WD]::GetWindowText($window, $title, $title.Capacity)
+        $name = $title.ToString()
+        if ($name -cne '上传教材' -and -not $name.StartsWith('导入文件')) { continue }
+        $owner = [WD]::GetParent($window)
+        if ($owner -ne $script:Win) {
+            $ownerPid = 0
+            [void][WD]::GetWindowThreadProcessId($owner, [ref]$ownerPid)
+            if ($ownerPid -ne $script:AppPid -or (Get-ControlLabel $owner) -ne 'SunAwtToolkit#0') { continue }
+        }
+        if ((Find-FileNameEdit $window) -ne [IntPtr]::Zero) {
+            return [pscustomobject]@{ Handle = $window; Title = $name }
+        }
+    }
+}
+
 # Dialog discovery and waiting do not hold the mutex. Filename filling is
 # idempotent on retry; each Enter is followed by an unlocked wait.
 # $script:ChooseFileWhy says why it returned $false.
-function Choose-File([string]$dialogTitlePrefix, [string]$path, [int]$timeoutSec = 20) {
+function Choose-File([string]$dialogTitlePrefix, [string]$path, [int]$timeoutSec = 20, [IntPtr]$ExpectedDialog = [IntPtr]::Zero) {
     if (Has-BackgroundDriver) { Invoke-BackgroundAction "/choose-file" $path; return $true }
     # The native open dialog rejects 'D:/x/y.pdf' with a modal error box that
     # carries the same title; give it the Windows form of the path.
@@ -1327,6 +1351,7 @@ function Choose-File([string]$dialogTitlePrefix, [string]$path, [int]$timeoutSec
     $deadline = (Get-Date).AddSeconds($timeoutSec); $h = [IntPtr]::Zero
     while ($h -eq [IntPtr]::Zero -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500; $h = Find-AppWindowByTitle $dialogTitlePrefix }
     if ($h -eq [IntPtr]::Zero) { $script:ChooseFileWhy = '没有弹出选书对话框'; return $false }
+    if ($ExpectedDialog -ne [IntPtr]::Zero -and $h -ne $ExpectedDialog) { $script:ChooseFileWhy = '选书窗口已更换'; return $false }
     # 四路并行时四个进程同时弹这个框，谁抢到前台就把键送给谁。所以填完必须读回「文件名」框，
     # 拿到这本书的路径才按回车；框读得到、内容却不对就不回车，把框关掉，免得它扣着前台卡死其余三路。
     # 11-27 730498c2：三次都读回「friend-path-books」。框刚打开时自己往「文件名」框写过文件夹名，
@@ -1339,6 +1364,10 @@ function Choose-File([string]$dialogTitlePrefix, [string]$path, [int]$timeoutSec
         if ($box -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 300 }
     }
     $filled = $false; $readable = $false; $seen = ''
+    if ($ExpectedDialog -ne [IntPtr]::Zero) {
+        if ($box -eq [IntPtr]::Zero) { $script:ChooseFileWhy = '找不到文件名框'; return $false }
+        $leafRx = '^(?<quote>"?)' + [regex]::Escape($path) + '\k<quote>$'
+    }
     for ($try = 0; $try -lt 3 -and -not $filled; $try++) {
         if ($box -ne [IntPtr]::Zero) {
             $script:ChooseFileWrote = $false
@@ -1382,7 +1411,14 @@ function Choose-File([string]$dialogTitlePrefix, [string]$path, [int]$timeoutSec
     }
     for ($i = 0; $i -lt 3; $i++) {
         $all = Find-AppWindowsByTitle $dialogTitlePrefix
-        if (-not $all.Count) { return $true }
+        if (-not $all.Count) {
+            if ($ExpectedDialog -ne [IntPtr]::Zero -and $i -eq 0) { $script:ChooseFileWhy = '确认前选书窗口已关闭'; return $false }
+            return $true
+        }
+        if ($ExpectedDialog -ne [IntPtr]::Zero -and ($all.Count -ne 1 -or $all[0] -ne $ExpectedDialog)) {
+            $script:ChooseFileWhy = '选书窗口已更换'
+            return $false
+        }
         if ($all.Count -gt 1 -or -not [WD]::IsWindowEnabled($all[0])) {
             # The dialog answered with its own error box. Close both now: a modal
             # box left behind keeps taking the foreground from every other run.

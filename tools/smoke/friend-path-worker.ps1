@@ -1972,6 +1972,8 @@ try {
     # 云端同步可以在步骤 1 之后替换整个首页。每次尝试都按当前帧选入口；
     # 首题标记以真正打开选书框的入口为准，不沿用步骤 1 的快照。
     $firstOpen = $false; $opened = $false
+    $picker = $null
+    if ($InstalledExe) { $priorWindows = Find-AppWindowsByTitle '' }
     foreach ($attempt in 1..4) {
         $homeFrame = Shot 2 "import-home$attempt"
         $entry = Get-HomeImportLabel $homeFrame
@@ -1993,13 +1995,20 @@ try {
         }
         $until = (Get-Date).AddSeconds(6)
         do {
-            if ((Find-AppWindowByTitle '导入文件') -ne [IntPtr]::Zero) { $opened = $true; $firstOpen = $isFirst; break }
+            if ($InstalledExe) {
+                $picker = Find-InstalledImportDialog $priorWindows
+                $opened = $null -ne $picker
+            } else { $opened = (Find-AppWindowByTitle '导入文件') -ne [IntPtr]::Zero }
+            if ($opened) { $firstOpen = $isFirst; break }
             Start-Sleep -Milliseconds 400
         } while ((Get-Date) -lt $until)
         if ($opened) { break }
     }
     if (-not $opened) { Fail 2 '当前首页入口未打开原生选书对话框（见 2-import-home*.png / 2-import-confirm*.png / 2-import-menu*.png）' }
-    if (-not (Choose-File '导入文件' $Book)) { Fail 2 $script:ChooseFileWhy }
+    if ($picker) {
+        if (-not (Choose-File $picker.Title $Book -ExpectedDialog $picker.Handle)) { Fail 2 $script:ChooseFileWhy }
+        Note "选书框「$($picker.Title)」已关闭，文件名框完整路径读回一致"
+    } elseif (-not (Choose-File '导入文件' $Book)) { Fail 2 $script:ChooseFileWhy }
     if ($firstOpen) { Complete-FirstTaste }
     # 导入通常先打开阅读器。还要回首页验证本地书卡，课程和书单可能把它推到首屏以下。
     $r = Get-Rect; $winW = [int]($r.R - $r.L); $winH = [int]($r.B - $r.T)

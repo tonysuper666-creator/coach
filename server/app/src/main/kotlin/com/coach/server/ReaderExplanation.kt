@@ -123,7 +123,7 @@ class ReaderExplanation internal constructor(private val actor: LedgerActor, pri
             require(visible == pages && eligible.size in 1..128 && eligible.map { it.key }.distinct().size == eligible.size &&
                 eligible.sumOf { it.text.length } <= 24_000)
             SourcePack(eligible)
-        } else SourcePack.prepare("", eligible)
+        } else SourcePack.prepare("", eligible).selectionFirst(quote)
         val key = key(device, course, id)
         if (cancelled.remove(key) != null) return cancelledReply()
         if (pack.browsable.isEmpty() || (requireSourceSelection && !pack.containsSelection(quote))) return reply("缺少可定位的课件或教材页依据，暂时无法确认。")
@@ -262,6 +262,7 @@ class ReaderExplanation internal constructor(private val actor: LedgerActor, pri
                                     ${if (sentenceSources) "Also include quotes on every paragraph: a JSON object mapping each cited anchor to a short, unique, verbatim substring of the sentence that supports the answer in that block. Copy original punctuation. Use a separate paragraph for a different supporting sentence." else "Use only these keys."} ${when { lesson -> "One to six short paragraphs"; kind == "ask" -> "One to three short paragraphs"; else -> "One or two paragraphs" }}; each needs nonempty text and one or more supporting anchor IDs.
                                     Each text must be a single plain paragraph: no line breaks, headings, lists, Markdown or inline anchors.
                                     Never guess anchor IDs. In text values use no quotation marks of any kind; write source terms bare.
+                                    ${if (!lesson && quote.isNotBlank()) "When the selected passage appears in a source page, anchor to that page. Use a different page only for a point the selected page itself does not state." else ""}
                                     Do not invent facts or citations, and do not write page numbers or document names; the application adds them.
                                     If the sources do not support the selection, output exactly {"paragraphs":[]} instead of guessing.$contextSection$historySection
                                     Only use these source pages:
@@ -788,3 +789,10 @@ internal fun containsReaderSelection(text: String, quote: String): Boolean {
 }
 
 internal fun SourcePack.containsSelection(quote: String): Boolean = browsable.any { containsReaderSelection(it.text, quote) }
+
+/** Pages that hold the selection are listed first so the answer cites the page the reader chose. */
+internal fun SourcePack.selectionFirst(quote: String): SourcePack {
+    if (quote.isBlank()) return this
+    val (holding, others) = pages.partition { it.learnerVisible && containsReaderSelection(it.text, quote) }
+    return if (holding.isEmpty() || others.isEmpty()) this else copy(pages = holding + others)
+}

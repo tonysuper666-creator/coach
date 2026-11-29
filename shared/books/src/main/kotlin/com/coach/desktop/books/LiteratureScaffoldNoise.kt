@@ -60,6 +60,11 @@ internal object LiteratureScaffoldNoise {
     private val affiliationAbstractTail = Regex(
         """(?i)\b(?:chair|university|institute|department|college|inc\.|corp\.|mila|mbzuai|laboratory|school\s+of)\s+abstract\.?$""",
     )
+    // Running headers and page counters that survive extraction: "PLOS ONE | https://doi.org/... May 3, 2021 4 / 19",
+    // the "a1111111111" art placeholders, "Page 4 of 19", "4 / 19".
+    private val runningHeader = Regex(
+        """(?i)\|\s*https?://doi\.org/\S+.*\d+\s*/\s*\d+\s*$|\ba\d{10}\b|^(?:page\s+)?\d{1,4}\s*(?:/|of)\s*\d{1,4}$|^(?:page|p\.)\s*\d{1,4}$""",
+    )
     private const val FRONT_MATTER_PAGE = 20
 
     fun isDelimitedCaptionStart(line: String): Boolean = delimitedCaptionStart.containsMatchIn(line.trim())
@@ -92,6 +97,7 @@ internal object LiteratureScaffoldNoise {
         val line = raw.trim()
         if (line.isEmpty()) return false
         return isLeaderLine(line) ||
+            runningHeader.containsMatchIn(line) ||
             isContentsHeading(line) ||
             isErrataHeading(line) ||
             isSkipSectionHeading(line) ||

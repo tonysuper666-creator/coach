@@ -1543,7 +1543,7 @@ class StanceExplanationTest {
      * TON-2016 单测（合成文本）：
      * 1. 指代在前句（need=prev）：不加模型调用，服务端自动将前一句补进 citations 一起高亮并计作「一致」；
      * 2. 细节在后句截断（need=next）：超 400 字符截断句自动补入截断点之后的续文并计作「一致」，含对白语气词；
-     * 3. 跨页句（need=prev）：自动跨块补引上一页句首，结果同时引用两页且 UTF-16 区间精确一致；
+     * 3. 跨页句（need=prev）：原文块不带页长、确认不了前页块到了页尾，不跨页补引，只引本页并保留「部分」；
      * 4. 相邻句超出阅读进度（fiction + effectiveReadThroughPage / strictSinglePageOnly）：绝不补引，保持「部分」且不泄露越界页内容；
      * 5. 古籍篇章序数与常见文言转述词不再误拦，同时保持无关句与无根据事实数字照旧拦截。
      */
@@ -1638,7 +1638,7 @@ class StanceExplanationTest {
             }
         }
 
-        // 3. 跨页句（need=prev 同时引用第 5 页和第 6 页）
+        // 3. 跨页句（need=prev）：不跨页补引，只引第 6 页并保留「部分」
         run {
             val p5Prefix = "The treatise teaches that harmony pervades every hall. "
             val p5Tail = "It explains that THE LANTERN (the central flame behind all outer forms and, in"
@@ -1675,15 +1675,11 @@ class StanceExplanationTest {
                 val cites = reply.getValue("layers").jsonArray.single().jsonObject
                     .getValue("sentences").jsonArray.single().jsonObject
                     .getValue("citations").jsonArray
-                assertEquals(2, cites.size, "跨页 need=prev 必须同时引用两页")
-                assertEquals(5, cites[0].jsonObject.getValue("pdfPage").jsonPrimitive.int)
-                assertEquals(p5Tail, cites[0].jsonObject.str("quote"))
-                assertEquals(p5Prefix.length, cites[0].jsonObject.getValue("startUtf16").jsonPrimitive.int)
-                assertEquals(p5Prefix.length + p5Tail.length, cites[0].jsonObject.getValue("endUtf16").jsonPrimitive.int)
-                assertEquals(6, cites[1].jsonObject.getValue("pdfPage").jsonPrimitive.int)
-                assertEquals(p6Head, cites[1].jsonObject.str("quote"))
-                assertEquals(0, reply.getValue("gate").jsonObject.getValue("partialSentences").jsonPrimitive.int)
-                assertEquals(listOf("COACH stance.verify stance=esoteric verdict=PARTIAL_EXPANDED_PREV anchors=S1,S2"), h.verifyLogs)
+                assertEquals(1, cites.size, "跨页 need=prev 不得补引前页")
+                assertEquals(6, cites.single().jsonObject.getValue("pdfPage").jsonPrimitive.int)
+                assertEquals(p6Head, cites.single().jsonObject.str("quote"))
+                assertEquals(1, reply.getValue("gate").jsonObject.getValue("partialSentences").jsonPrimitive.int, "补不了引照旧算「部分」")
+                assertEquals(listOf("COACH stance.verify stance=esoteric verdict=PARTIAL anchors=S2"), h.verifyLogs)
             }
         }
 
@@ -1845,39 +1841,37 @@ class StanceExplanationTest {
         assertEquals("S1", assertNotNull(prevHit).anchor)
     }
 
+    /** TON-2016 裁定：原文块不带页长，确认不了前页块到了页尾，任何跨页候选都不补引。 */
     @Test
-    fun `cross page adjacent citation requires provable page junction`() {
+    fun `adjacent citation never crosses pages`() {
         val book = "bk2016x"
         val p5Head = "The treatise teaches that harmony pervades every hall. "
         val p5Tail = "It explains that THE LANTERN (the central flame behind all outer forms and, in"
         val p6Head = "short, everything seen by our senses) is an enduring beacon."
+        // 第 5 页只发送了页中前一段（看起来句子没写完），第 6 页从第 0 位开始
         val p5 = StanceSourceBlock("S1", "$book:p5:0", 5, 0, "$p5Head$p5Tail")
         val p6 = StanceSourceBlock("S2", "$book:p6:0", 6, 0, "$p6Head Another principle follows below.")
-        val sentence = CheckedStanceSentence(
+        val prevSentence = CheckedStanceSentence(
             text = "书里说明那盏灯是持久不灭的明灯。",
             citations = listOf(CheckedStanceCitation("$book:p6:0", 6, 0, p6Head.length, p6Head)),
             anchors = listOf("S2"),
         )
-        // 前页块尾句子没写完、后页块从第 0 位开始：可以跨页补引
-        val ok = findAdjacentCitation(sentence, StanceAdjacentNeed.PREV, StanceSourcePack(listOf(p6, p5)), BookStance.ESOTERIC, emptySet())
-        assertEquals(p5Tail, assertNotNull(ok).citation.quote)
-        assertEquals(5, ok.citation.pdfPage)
-
-        // 前页包里还有更靠后的块：前页块不是页尾，不得跨页
-        val p5Later = StanceSourceBlock("S3", "$book:p5:4000", 5, 4000, "A distant paragraph near the foot of the page.")
-        assertNull(
-            findAdjacentCitation(sentence, StanceAdjacentNeed.PREV, StanceSourcePack(listOf(p6, p5, p5Later)), BookStance.ESOTERIC, emptySet()),
+        for (order in listOf(listOf(p5, p6), listOf(p6, p5))) {
+            assertNull(
+                findAdjacentCitation(prevSentence, StanceAdjacentNeed.PREV, StanceSourcePack(order), BookStance.ESOTERIC, emptySet()),
+                "need=prev 不得补引前页",
+            )
+        }
+        val nextSentence = CheckedStanceSentence(
+            text = "书里提到那盏灯。",
+            citations = listOf(CheckedStanceCitation("$book:p5:0", 5, p5Head.length, p5Head.length + p5Tail.length, p5Tail)),
+            anchors = listOf("S1"),
         )
-        // 前页块以句号收尾：看不出句子跨页，不得跨页
-        val p5Closed = StanceSourceBlock("S1", "$book:p5:0", 5, 0, "$p5Head")
-        assertNull(
-            findAdjacentCitation(sentence, StanceAdjacentNeed.PREV, StanceSourcePack(listOf(p6, p5Closed)), BookStance.ESOTERIC, emptySet()),
-        )
-        // 后页块不从页首开始：不得跨页
-        val p6Mid = StanceSourceBlock("S2", "$book:p6:300", 6, 300, "$p6Head Another principle follows below.")
-        val midSentence = sentence.copy(citations = listOf(CheckedStanceCitation("$book:p6:300", 6, 300, 300 + p6Head.length, p6Head)))
-        assertNull(
-            findAdjacentCitation(midSentence, StanceAdjacentNeed.PREV, StanceSourcePack(listOf(p6Mid, p5)), BookStance.ESOTERIC, emptySet()),
-        )
+        for (order in listOf(listOf(p5, p6), listOf(p6, p5))) {
+            assertNull(
+                findAdjacentCitation(nextSentence, StanceAdjacentNeed.NEXT, StanceSourcePack(order), BookStance.ESOTERIC, emptySet()),
+                "need=next 不得补引后页",
+            )
+        }
     }
 }

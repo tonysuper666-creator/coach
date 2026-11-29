@@ -333,9 +333,15 @@ internal object LiteratureMetadata {
             ?.takeIf { isUsefulTitle(it) }
         // A coursepack cover's "Book title:" is the collection. The chapter title is printed on a later page.
         val collection = bookLabeled ?: pdfTitle
+        // A PDF-info title that is already the work, not a file slug and not the collection, stays.
+        val pdfTitleIsBareWork = pdfTitle != null && bookLabeled == null
         val bodyChapter = if (chapterLabeled == null && workLabeled == null && pageTitleSpecial == null && collection != null) {
-            // Large type is the chapter signal. The text fallback covers same-size fixtures.
-            val glyph = pdf?.let { largeTypeChapterTitle(it, pages, collection) }
+            val fileWords = filenameContentWords(sourceFilename ?: storedTitle)
+            val glyph = if (pdf != null && !pdfTitleIsBareWork) {
+                largeTypeChapterTitle(pdf, pages, collection, fileWords)
+            } else {
+                null
+            }
             glyph ?: inBodyChapterTitle(pages, collection)
         } else {
             null
@@ -638,19 +644,25 @@ internal object LiteratureMetadata {
 
     private data class GlyphWord(val text: String, val x: Float, val y: Float, val pointSize: Float)
     private data class GlyphLine(val text: String, val yNorm: Float, val pointSize: Float)
-    private data class LargeTypeHit(val title: String, val sameWork: Boolean)
 
     /**
-     * Chapter title set in larger type in the upper part of the page, then a body paragraph.
-     * An affiliation under the title is not that paragraph, and it is not required.
-     * When the large line is the work's own title, this returns no chapter. Same-size pages
-     * return null so the text fallback can run.
+     * Chapter titles in the first pages, set in larger type in the upper part of the page,
+     * then a body paragraph. The first hit is not used: a clipped half-page can qualify
+     * before the real chapter. A person-name line is never a title. A large line whose
+     * neighbor above is the same size but failed the title check is a cut from the middle.
+     * When the file name shares words with one candidate, that candidate wins.
      */
-    private fun largeTypeChapterTitle(pdf: BookPdfDocument, pages: List<String>, bookTitle: String): String? {
+    private fun largeTypeChapterTitle(
+        pdf: BookPdfDocument,
+        pages: List<String>,
+        bookTitle: String,
+        fileWords: Set<String>,
+    ): String? {
         val bookKey = titleKey(bookTitle)
         val limit = minOf(6, pdf.numberOfPages)
         if (limit <= 0 || bookKey.isEmpty()) return null
         val repeated = repeatedOpeningLines(pages)
+        val found = mutableListOf<String>()
         for (pageIndex in 0 until limit) {
             val lines = runCatching { pageGlyphLines(pdf, pageIndex) }.getOrDefault(emptyList())
             if (lines.isEmpty()) continue
@@ -658,55 +670,94 @@ internal object LiteratureMetadata {
                 ?: lines.joinToString("\n") { it.text }
             if (courseCoverOrCopyrightPage(plain)) continue
             val bodySize = bodyPointSize(lines) ?: continue
-            val hit = largeTitleOnPage(lines, bodySize, repeated, bookKey) ?: continue
-            if (hit.sameWork) return null
-            return hit.title
+            found += chapterCandidates(lines, bodySize, repeated, bookKey)
         }
-        return null
+        return pickChapterCandidate(found, fileWords)
     }
 
-    private fun largeTitleOnPage(
+    private fun chapterCandidates(
         lines: List<GlyphLine>,
         bodySize: Float,
         repeated: Set<String>,
         bookKey: String,
-    ): LargeTypeHit? {
+    ): List<String> {
         val large = bodySize * 1.15f
+        val found = mutableListOf<String>()
         var index = 0
         while (index < lines.size) {
             val line = lines[index]
-            if (line.yNorm >= 0.45f) return null
+            if (line.yNorm >= 0.45f) break
             if (headerKey(line.text) in repeated) {
                 index++
                 continue
             }
             val piece = polishDisplayChapterTitle(line.text)
-            // A large line can look like a name. The author is body size, so size keeps it out.
-            if (line.pointSize < large || !chapterLine(piece)) {
+            // A single title-case line can look like a name. Reject that only after the
+            // following large lines are joined, or a real chapter's first line is dropped.
+            if (line.pointSize < large || !chapterLine(piece) || cutFromTheLineAbove(lines, index)) {
                 index++
                 continue
             }
             val run = mutableListOf(piece)
-            index++
-            while (index < lines.size && run.size < 4) {
-                val next = lines[index]
+            var cursor = index + 1
+            while (cursor < lines.size && run.size < 4) {
+                val next = lines[cursor]
                 if (next.yNorm >= 0.45f || next.pointSize < large) break
                 if (headerKey(next.text) in repeated) break
                 val nextPiece = polishDisplayChapterTitle(next.text)
                 if (!chapterLine(nextPiece)) break
                 run += nextPiece
-                index++
+                cursor++
             }
-            if (!followedByBodyParagraph(lines, index, bodySize)) return null
+            index = cursor
+            if (!followedByBodyParagraph(lines, cursor, bodySize)) continue
             val title = polishDisplayChapterTitle(run.joinToString(" "))
+            if (personNameLine.matches(title)) continue
             val key = titleKey(title)
-            if (key.isEmpty() || !isUsefulTitle(title)) return null
-            if (key == bookKey || bookKey.startsWith(key) || key.startsWith(bookKey)) {
-                return LargeTypeHit(title, sameWork = true)
-            }
-            return LargeTypeHit(title, sameWork = false)
+            if (key.isEmpty() || !isUsefulTitle(title)) continue
+            if (key == bookKey || bookKey.startsWith(key) || key.startsWith(bookKey)) continue
+            found += title
         }
-        return null
+        return found
+    }
+
+    /** The line above is the same size and is not itself a title, so this line is a clipped remnant. */
+    private fun cutFromTheLineAbove(lines: List<GlyphLine>, index: Int): Boolean {
+        if (index <= 0) return false
+        val line = lines[index]
+        val above = lines[index - 1]
+        if (line.yNorm + 0.005f < above.yNorm || line.yNorm - above.yNorm > 0.08f) return false
+        val sameSize = above.pointSize >= line.pointSize * 0.92f && line.pointSize >= above.pointSize * 0.92f
+        if (!sameSize) return false
+        val aboveText = polishDisplayChapterTitle(above.text)
+        return !chapterLine(aboveText) || personNameLine.matches(aboveText)
+    }
+
+    private fun filenameContentWords(raw: String): Set<String> {
+        val stem = raw.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("""(?i)\.(?:pdf|epub|txt|md|markdown)$"""), "")
+        return titleKey(stem.replace('_', ' ').replace('-', ' ')).split(' ')
+            .filter { word ->
+                word.length >= 4 && word.none(Char::isDigit) && word !in titleSmallWords && word !in nonSurnameLead
+            }
+            .toSet()
+    }
+
+    private fun sharedTitleWords(title: String, fileWords: Set<String>): Int {
+        if (fileWords.isEmpty()) return 0
+        val words = titleKey(title).split(' ')
+            .filter { it.length >= 4 && it.none(Char::isDigit) }
+            .toSet()
+        return words.intersect(fileWords).size
+    }
+
+    /** A file name that repeats the chapter's opening words outranks a clipped large line. */
+    private fun pickChapterCandidate(found: List<String>, fileWords: Set<String>): String? {
+        if (found.isEmpty()) return null
+        val need = if (fileWords.size <= 1) fileWords.size else 2
+        val overlapped = if (need == 0) emptyList() else found.filter { sharedTitleWords(it, fileWords) >= need }
+        val pool = if (overlapped.isNotEmpty()) overlapped else found
+        return pool.maxWithOrNull(compareBy<String>({ sharedTitleWords(it, fileWords) }, { it.length }))
     }
 
     /** Body size is the common size of the smaller prose, so a few title glyphs do not set it. */

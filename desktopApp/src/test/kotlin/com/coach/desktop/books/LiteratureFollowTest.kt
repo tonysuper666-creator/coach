@@ -998,7 +998,7 @@ class LiteratureFollowTest {
         """.trimIndent()
         val chapter = """
             Notes Rec. header
-            Early ROY AL Instruments*
+            Notes on Early ROY AL Instruments*
             The keeper argued that the repository preserved provenance across decades.
         """.trimIndent()
         val textOnly = LiteratureMetadata.extract(
@@ -1015,12 +1015,43 @@ class LiteratureFollowTest {
             val library = TextbookLibrary(root.resolve("library"))
             val imported = library.importBook(largeTypeChapterPdf(root))
             val paper = LiteratureFollow.load(library, imported.id)
-            assertEquals("Early ROYAL Instruments", paper.title)
+            assertEquals("Notes on Early ROYAL Instruments", paper.title)
             assertFalse("ROY AL" in paper.title, paper.title)
             assertFalse("*" in paper.title, paper.title)
             assertFalse("University" in paper.title, paper.title)
             assertFalse("Establishing the new" in paper.title, paper.title)
             assertEquals(paper.title, library.facingTitle(imported.id, imported.title))
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun clippedLargeLineLosesToTheChapterThatMatchesTheFileName() {
+        val root = Files.createTempDirectory("coach-follow-clipped-")
+        try {
+            val library = TextbookLibrary(root.resolve("library"))
+            val imported = library.importBook(clippedThenChapterPdf(root))
+            val paper = LiteratureFollow.load(library, imported.id)
+            assertEquals("Between Cabinet Culture And the Public Sphere", paper.title)
+            assertFalse("Random Heading" in paper.title, paper.title)
+            assertFalse("Cabinet Pages" in paper.title, paper.title)
+            assertEquals(paper.title, library.facingTitle(imported.id, imported.title))
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun pdfWorkTitleIsNotReplacedByALargeAuthorLine() {
+        val root = Files.createTempDirectory("coach-follow-work-title-")
+        try {
+            val library = TextbookLibrary(root.resolve("library"))
+            val imported = library.importBook(authorSizedLikeATitlePdf(root))
+            val meta = library.literaturePaperMeta(imported.id)
+            assertEquals("Scientific Curiosity in the Museum", meta.title)
+            assertFalse("Alice Marples" in meta.title, meta.title)
+            assertFalse("Another Heading" in meta.title, meta.title)
+            val loaded = library.literatureBook(imported.id)
+            assertEquals("Scientific Curiosity in the Museum", loaded.literatureMeta?.title)
         } finally {
             root.toFile().deleteRecursively()
         }
@@ -1323,6 +1354,50 @@ class LiteratureFollowTest {
 
     private data class DrawnLine(val text: String, val y: Float, val size: Float)
 
+    private fun clippedThenChapterPdf(root: Path): Path = pdfSized(
+        root,
+        "Hunter-Between-Cabinet-1989-pp3-35.pdf",
+        "Hunter-Between-Cabinet-1989-pp3-35",
+    ) { _ ->
+        listOf(
+            listOf(
+                DrawnLine("Book title: Establishing the new science: the experience of the", 740f, 12f),
+                DrawnLine("early Royal Society", 720f, 12f),
+                DrawnLine("Book author(s):", 690f, 12f),
+                DrawnLine("A. N. Other", 670f, 12f),
+                DrawnLine("Pub. year: 1989", 650f, 12f),
+            ),
+            listOf(
+                DrawnLine("Notes on Random Heading", 740f, 20f),
+                DrawnLine("The keeper argued that the repository preserved provenance across decades.", 680f, 11f),
+                DrawnLine("xqzv plmk wqrn", 620f, 20f),
+                DrawnLine("Notes on Cabinet Pages", 590f, 20f),
+                DrawnLine("Witnesses confirmed that written evidence stayed intact during inspections.", 540f, 11f),
+            ),
+            listOf(
+                DrawnLine("Notes Rec. header", 750f, 11f),
+                DrawnLine("Between Cabinet Culture", 700f, 20f),
+                DrawnLine("And the Public Sphere", 670f, 20f),
+                DrawnLine("The keeper argued that the repository preserved provenance across decades.", 620f, 11f),
+            ),
+        )
+    }
+
+    private fun authorSizedLikeATitlePdf(root: Path): Path = pdfSized(
+        root,
+        "Marples-Curiosity-Museum-2019.pdf",
+        "Scientific Curiosity in the Museum",
+    ) { _ ->
+        listOf(
+            listOf(
+                DrawnLine("Scientific Curiosity in the Museum", 740f, 11f),
+                DrawnLine("Alice Marples", 700f, 16f),
+                DrawnLine("Notes on Another Heading", 660f, 16f),
+                DrawnLine("The keeper argued that the repository preserved provenance across decades.", 610f, 10f),
+            ),
+        )
+    }
+
     private fun largeTypeChapterPdf(root: Path): Path = pdfSized(
         root,
         "Hunter-Large-Chapter-1989-pp3-35.pdf",
@@ -1338,7 +1413,7 @@ class LiteratureFollowTest {
             ),
             listOf(
                 DrawnLine("Notes Rec. header", 750f, 11f),
-                DrawnLine("Early ROY AL Instruments*", 700f, 20f),
+                DrawnLine("Notes on Early ROY AL Instruments*", 700f, 20f),
                 DrawnLine("The keeper argued that the repository preserved provenance across decades.", 640f, 11f),
             ),
         )

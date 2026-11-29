@@ -658,8 +658,9 @@ function Scroll-DrawerBody([int]$notches, [int]$winW, [int]$winH) {
 }
 # #599 起「讲解」页签默认只讲当前这一页：讲解卡下面一条条「出处 N · 第 X 页 · 第 Y 段 · 开头几个字」，
 # 点了回到那一段。OCR 常把中间的「·」读成「．」或吞掉，高分屏也常把「页」认成「贞 / 虫」。
+# #837 起按书型回答（立场视图）的出处不带序号：「出处 · 第 X 页 · 第 Y 段」，两种都要认。
 function Find-PageCite($lines) {
-    return ($lines | Where-Object { ($_.Text -replace '\s', '') -match '^出处\d.*第\d+[页頁贞貞虫]' } | Select-Object -First 1)
+    return ($lines | Where-Object { ($_.Text -replace '\s', '') -match '^出处.*第\d+[页頁贞貞虫]' } | Select-Object -First 1)
 }
 function Find-All($lines, [string]$needle) { $all = @(); foreach ($l in $lines) { $m = Find-Text @($l) $needle; if ($m) { $all += $m } }; $all | Sort-Object Y }
 # 2.0（#570）的阅读器是单层满铺画布：没有常驻底栏，指针贴到窗口下缘 48dp 内才浮出来；

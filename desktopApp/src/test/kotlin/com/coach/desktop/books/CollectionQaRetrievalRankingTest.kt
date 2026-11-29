@@ -434,6 +434,45 @@ class CollectionQaRetrievalRankingTest {
     }
 
     @Test
+    fun definitionQuestionPrefersDefinitionBodyOverGlossaryAndExercises() {
+        val root = Files.createTempDirectory("coach-ton2013-definition-body-")
+        try {
+            val lib = TextbookLibrary(root.resolve("lib"))
+            val pages = (1..60).map { p ->
+                when (p) {
+                    20 -> "# 4.1 Force and Motion\nWork done by friction warms the brake pads of a bicycle.\nThe work done by the rider grows on a hill."
+                    40 -> "# 5.1 Work: The Physics Definition\nIn physics, the work on a cart by a steady push is defined to be the push times the distance the cart moves along that push."
+                    41 -> "# 5.1 Work: The Physics Definition\nWork done can be positive or negative, depending on whether the push points along the motion."
+                    55 -> "Glossary\nwork done: the push times the distance moved along it\nwork done by friction: energy lost as heat\nSection Summary\nWork done is the push times the distance moved along it."
+                    56 -> "Problems & Exercises\nHow much work done is needed to lift a box? Find the work done by the rider on the hill."
+                    else -> "General synthetic notes on page $p about carts, ramps, and clocks."
+                }
+            }
+            val book = lib.importBook(
+                root.resolve("synthetic-work-definition.md").also { Files.writeString(it, pages.joinToString("\n\u000c\n")) },
+            )
+            lib.save(book.copy(readingPage = 10))
+
+            for (q in listOf("功的定义是什么？", "物理中的功是什么？", "What is the definition of work?")) {
+                val got = CollectionQaRetriever.retrieve(lib, CollectionQaVirtualCollections.READ_LIBRARY_ID, q, currentBookId = book.id)
+                    .blocks.map { it.page }
+                assertTrue(got.isNotEmpty(), "Expected blocks for '$q'")
+                assertTrue(got.first() in 40..41, "Definition section body p40-41 must rank first for '$q', got $got")
+                assertTrue(40 in got, "Definition sentence page p40 must be a candidate for '$q', got $got")
+                val firstApparatus = got.indexOfFirst { it == 55 || it == 56 }
+                assertTrue(firstApparatus == -1 || firstApparatus > got.indexOf(40), "Glossary/exercise pages must follow the body for '$q', got $got")
+            }
+
+            // Asking for the glossary itself keeps the glossary page reachable.
+            val glossary = CollectionQaRetriever.retrieve(lib, CollectionQaVirtualCollections.READ_LIBRARY_ID, "术语表里功的定义是什么？", currentBookId = book.id)
+                .blocks.map { it.page }
+            assertTrue(55 in glossary, "Glossary request must still retrieve p55, got $glossary")
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun unreadNovelEndingStaysHiddenWhenAnotherBookIsUnclassified() {
         val root = Files.createTempDirectory("coach-ton2013-fiction-mixed-")
         try {
@@ -508,11 +547,16 @@ class CollectionQaRetrievalRankingTest {
                 assertTrue(pages.any { it in 35..50 }, "Expected Economics opportunity cost body page near p38 for '$q', got $pages")
             }
 
-            for (q in listOf("物理中的功是什么？", "功的定义", "What is the scientific definition of work?")) {
+            for (q in listOf("物理中的功是什么？", "功的定义", "功的定义是什么？", "What is the scientific definition of work?")) {
                 val bundle = CollectionQaRetriever.retrieve(lib, CollectionQaVirtualCollections.READ_LIBRARY_ID, q, currentBookId = physics.id)
                 val pages = bundle.blocks.map { it.page }
                 assertTrue(bundle.blocks.isNotEmpty(), "Expected blocks for OpenStax Physics '$q'")
                 assertTrue(pages.any { it in 270..295 }, "Expected Physics work body page near p279 for '$q', got $pages")
+                // TON-2013 second return: section 7.1 body (p279-283) must lead and its definition page (p279-281)
+                // must be a candidate, not the p319 glossary / summary.
+                assertTrue(pages.first() in 279..283, "Expected Physics 7.1 work section body first for '$q', got $pages")
+                assertTrue(pages.any { it in 279..281 }, "Expected Physics 7.1 work definition p279-281 among candidates for '$q', got $pages")
+                assertFalse(319 in pages, "Chapter glossary/summary p319 must not be a candidate for '$q', got $pages")
             }
 
             val outBundle = CollectionQaRetriever.retrieve(lib, CollectionQaVirtualCollections.READ_LIBRARY_ID, "2043 年虚构的 ZYXQ-7741 电池容量是多少毫安时？", currentBookId = physics.id)

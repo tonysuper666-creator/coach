@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.v2.runSkikoComposeUiTest
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import coach.design.tokens.CoachV7
@@ -63,6 +64,8 @@ class ScrollSourceJumpTest {
                 val start = page.text.indexOf(marker)
                 return Triple(marker, page.number, start until start + marker.length)
             }
+            // Use v2 runSkikoComposeUiTest (StandardTestDispatcher) so LaunchedEffect is queued like real ComposeWindow/SwingDispatcher
+            // instead of v1's UnconfinedTestDispatcher running scrollTo synchronously inside CompositionImpl.applyChanges.
             runSkikoComposeUiTest(size = Size(1440f, 1440f), density = Density(1.5f)) {
                 val state = BookPagingState(BookPageAnchor(book.pages.first().number))
                 var highlights by mutableStateOf(emptyMap<Int, List<IntRange>>())

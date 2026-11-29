@@ -27,7 +27,7 @@ class SectionGuideEntryTest {
     }
 
     @Test fun lengthCheckRequestAndSourceReceiptUseTheSameFilteredBlocks(): Unit = runBlocking {
-        val root = Files.createTempDirectory("guide-entry-")
+        val root = Files.createTempDirectory("guide-entry-").toRealPath()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val received = java.util.concurrent.CopyOnWriteArrayList<JsonObject>()
         server.createContext("/") { exchange ->

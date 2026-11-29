@@ -39,7 +39,10 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.jsonObject
+import java.awt.image.DataBufferInt
+import java.lang.ref.WeakReference
 import java.net.InetSocketAddress
 import java.net.URI
 import java.net.http.HttpClient
@@ -58,6 +61,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class UnifiedBookUploadQueueTest {
@@ -119,6 +123,53 @@ class UnifiedBookUploadQueueTest {
         val file = dir.resolve(name)
         Files.writeString(file, content)
         return file
+    }
+
+    @Test
+    fun abandonedLibrariesAndPdfRastersAreCollectableWhileCurrentQueueStillWorks() = runBlocking {
+        val root = Files.createTempDirectory("coach-upload-library-lifetime-")
+        try {
+            val pdf = Files.write(root.resolve("synthetic.pdf"), citedRangePdf(700f to "Synthetic book page."))
+            val current = TextbookLibrary(root.resolve("current"))
+            val currentBook = current.importBook(pdf)
+            val remote = FakeRemoteClient(nextUploadOutcome = UnifiedBookUploadOutcome.Failed("请重试"))
+            val currentCoordinator = WeakReference(TextbookController(current).apply { unifiedUploadClient = remote }.uploadCoordinator)
+            val abandoned = List(6) { index -> abandonedLibraryReferences(root.resolve("library-$index"), pdf) }.flatten()
+
+            withTimeout(10_000) {
+                while (abandoned.any { !it.refersTo(null) }) {
+                    System.gc()
+                    delay(50)
+                }
+            }
+
+            val coordinator = assertNotNull(current.uploadCoordinator)
+            assertSame(currentCoordinator.get(), coordinator)
+            coordinator.enqueueBook(currentBook.id, currentBook.id, currentBook.format, currentBook.title)
+            coordinator.syncOnce()
+            assertEquals(BookUploadState.FAILED, coordinator.statuses.value[currentBook.id]?.state)
+            remote.nextUploadOutcome = UnifiedBookUploadOutcome.Accepted(
+                "sb_0123456789abcdef01234567", currentBook.id, BookUploadState.QUEUED, 0, "",
+            )
+            coordinator.retryBook(currentBook.id)
+            assertEquals(2, remote.uploadCalls)
+            remote.nextStatusOutcome = UnifiedBookStatusOutcome.Ready(BookUploadState.READY, 100, "")
+            coordinator.syncOnce()
+            assertEquals(BookUploadState.READY, coordinator.statuses.value[currentBook.id]?.state)
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    private fun abandonedLibraryReferences(directory: Path, pdf: Path): List<WeakReference<*>> {
+        val library = TextbookLibrary(directory)
+        val coordinator = TextbookController(library).uploadCoordinator
+        assertSame(coordinator, library.uploadCoordinator)
+        val book = library.importBook(pdf)
+        val bitmap = library.renderPdf(book, page = 1)
+        assertSame(bitmap, library.renderPdf(book, page = 1))
+        val raster = (bitmap.raster.dataBuffer as DataBufferInt).data
+        return listOf(WeakReference(library), WeakReference(bitmap), WeakReference(raster))
     }
 
     @Test

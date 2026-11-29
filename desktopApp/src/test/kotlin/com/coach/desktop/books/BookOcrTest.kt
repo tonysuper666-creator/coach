@@ -2,6 +2,7 @@ package com.coach.desktop.books
 
 import com.coach.desktop.reader.LocalBooksReaderSource
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.apache.pdfbox.pdmodel.PDDocument
@@ -93,12 +94,15 @@ class BookOcrTest {
             assertFailsWith<BookImportCancelled> { library.importBook(input) }
             assertTrue(library.catalog().isEmpty())
             assertTrue(Files.list(library.directory).use { stream -> stream.noneMatch { it.fileName.toString().startsWith(".import-") || it.toString().endsWith(".pdf") } })
-            val failed = TextbookLibrary(root.resolve("failed"), ocr = BookOcr { _, _ -> throw IllegalArgumentException("文字识别模型无法读取，请重新安装。") })
+            val message = "文字识别模型无法读取，请重新安装。"
+            val failed = TextbookLibrary(root.resolve("failed"), ocr = BookOcr { _, _ -> throw IllegalArgumentException(message) })
             val controller = TextbookController(failed)
             controller.importBook(input)
-            assertContains(controller.state.value.error!!, "模型")
+            assertEquals(message, controller.state.value.error)
             assertFalse(controller.state.value.busy); assertNull(controller.state.value.importing)
+            assertNull(controller.state.value.importNotice)
             assertTrue(failed.catalog().isEmpty())
+            assertTrue(Files.list(failed.directory).use { stream -> stream.noneMatch { it.fileName.toString().startsWith(".import-") || it.toString().endsWith(".pdf") } })
             val good = root.resolve("good.txt").also { Files.writeString(it, "细胞是生命活动的基本单位。") }
             controller.importBook(good)
             assertEquals(1, failed.catalog().size); assertNull(controller.state.value.error)
@@ -111,6 +115,50 @@ class BookOcrTest {
             val raster = BufferedImage(5000, 5000, BufferedImage.TYPE_BYTE_GRAY)
             ImageIO.write(raster, "png", image.toFile()); raster.flush()
             assertContains(assertFailsWith<IllegalArgumentException> { library.importBook(image) }.message!!, "1600")
+        } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test fun failedBackgroundOcrReportsTheErrorAndKeepsTheOpenedOriginal(): Unit = runBlocking {
+        val root = Files.createTempDirectory("coach-ocr-background-failure-")
+        try {
+            val message = "文字识别模型无法读取，请重新安装。"
+            val library = TextbookLibrary(
+                root.resolve("library"),
+                ocr = BookOcr { _, _ -> throw IllegalArgumentException(message) },
+                streamPdfExtras = true,
+                lazyPdfExtras = true,
+            )
+            val controller = TextbookController(library)
+            controller.importBook(mixedPdf(root, 2))
+            val failed = withTimeout(10_000) { controller.state.first { it.error != null } }
+            assertEquals(message, failed.error)
+            assertNull(failed.importing)
+            assertNull(failed.importNotice)
+            assertFalse(failed.busy)
+            val book = assertNotNull(failed.book)
+            assertFalse(book.hasPendingOcr)
+            assertEquals(listOf(2, 3), book.damagedPages)
+            assertContains(book.pages.first().text, "Existing text layer stays exact.")
+            assertNotNull(library.originalFileIfPresent(book.id, book.format))
+        } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test fun aSingleScanFailureDoesNotDiscardSuccessfulPages() = runBlocking {
+        val root = Files.createTempDirectory("coach-ocr-partial-failure-")
+        try {
+            var calls = 0
+            val library = TextbookLibrary(root.resolve("library"), ocr = BookOcr { _, _ ->
+                if (++calls == 1) throw IllegalArgumentException("这页文字识别失败，请重新保存图片后重试。")
+                "The next scan was recognized."
+            })
+            val controller = TextbookController(library)
+            controller.importBook(mixedPdf(root, 2))
+            val state = controller.state.value
+            assertNull(state.error)
+            val book = assertNotNull(state.book)
+            assertEquals(listOf(2), book.damagedPages)
+            assertFalse(book.hasPendingOcr)
+            assertEquals("The next scan was recognized.", book.pages.last().text)
         } finally { root.toFile().deleteRecursively() }
     }
 

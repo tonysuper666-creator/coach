@@ -437,8 +437,11 @@ class LiteraturePaperMetadataAndNoiseTest {
     }
 
     @Test fun realSixPapersCorpusMetadataAndCleanGuideComparison() {
-        val envDir = System.getProperty("coach.papers.dir") ?: System.getenv("COACH_PAPERS_DIR")
         val home = System.getenv("HOME") ?: System.getProperty("user.home")
+        val mappedCorpus = System.getenv("COACH_MAP_PUBLIC_CORPUS")?.takeIf { it.isNotBlank() }
+        val envDir = System.getProperty("coach.papers.dir")
+            ?: System.getenv("COACH_PAPERS_DIR")
+            ?: mappedCorpus?.let { Path.of(it, "papers").toString() }
         val papersDir = if (envDir != null) Path.of(envDir) else Path.of(home, "Coach/materials/public-corpus/papers")
         val slugs = listOf(
             "qg-elkins2023-useful-questions",

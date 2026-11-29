@@ -3,6 +3,7 @@ package com.coach.desktop.books
 import java.io.StringWriter
 import java.text.Normalizer
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 internal data class LiteraturePaperMeta(
     val bookId: String,
@@ -151,11 +152,22 @@ internal object LiteratureTextNorm {
     }
 }
 
-/** Shelf, reader, library, and export show the characters the title meant, not the HTML escapes. */
-internal fun visibleBookTitle(raw: String): String {
-    if (raw.isBlank() || '&' !in raw) return raw
-    return LiteratureTextNorm.decodeHtmlEntities(raw)
+/** Titles shown to a reader: HTML entities become characters, and private-use glyphs are dropped. */
+internal fun sanitizeDisplayTitle(raw: String): String {
+    val decoded = LiteratureTextNorm.decodeHtmlEntities(raw)
+    val kept = StringBuilder(decoded.length)
+    var index = 0
+    while (index < decoded.length) {
+        val code = decoded.codePointAt(index)
+        val privateUse = code in 0xE000..0xF8FF || code in 0xF0000..0xFFFFD || code in 0x100000..0x10FFFD
+        if (!privateUse) kept.appendCodePoint(code)
+        index += Character.charCount(code)
+    }
+    return kept.toString().replace(Regex("""\s+"""), " ").trim()
 }
+
+/** Shelf, reader, library, and export show the characters the title meant, not the HTML escapes. */
+internal fun visibleBookTitle(raw: String): String = sanitizeDisplayTitle(raw)
 
 internal object LiteratureMetadata {
     private val junkTitle = Regex(
@@ -179,8 +191,39 @@ internal object LiteratureMetadata {
     private val anyYearToken = Regex("""(?<!\d)(1[5-9]\d{2}|20\d{2})(?!\d)""")
     private val jstorAuthor = Regex("""(?im)^(?:Book\s+|Chapter\s+|Article\s+)?Author(?:\(s\))?\s*[:：]\s*(.+)$""")
     private val multilineAuthorLabel = Regex("""(?im)^(?:Book\s+|Chapter\s+|Article\s+)?Author(?:\(s\))?\s*[:：]\s*$""")
-    private val multilineTitleLabel = Regex("""(?im)^(?:Book\s+|Chapter\s+|Article\s+)?Title\s*[:：]\s*$""")
-    private val explicitTitleLine = Regex("""(?im)^(?:Book\s+|Chapter\s+|Article\s+)?Title\s*[:：]\s*(.+)$""")
+    private val titledLabel = Regex("""(?i)^(chapter\s+title|article\s+title|book\s+title|title)\s*[:：]\s*(.*)$""")
+    /** Coursepack cover fields. Their wrapped leftovers are not the chapter printed in the body. */
+    private val coverFieldLabel = Regex(
+        """(?im)^(?:book\s+title|chapter\s+title|article\s+title|extract\s+title)\s*[:：]""",
+    )
+    private val fieldStop = Regex(
+        """(?i)^(?:(?:book|chapter|article)\s+)?author(?:\(s\))?\s*[:：]|^(?:editor(?:\(s\))?|pub\.?\s*year|publication\s+date|published(?:\s+in\s+print)?|source|date|year|isbn|issn|doi)\s*[:：]""",
+    )
+    private val titleSmallWords = setOf("of", "the", "in", "and", "a", "to", "for", "on", "or", "by", "an", "from", "with")
+    /** Real short words and roman numerals stay split. "AL" is not one of them. */
+    private val splitCapsKeep = setOf(
+        "OF", "THE", "AND", "TO", "FOR", "IN", "ON", "OR", "BY", "AN", "AT", "AS",
+        "IS", "IT", "BE", "WE", "HE", "IF", "UP", "NO", "SO", "DO", "GO", "MY", "AM",
+        "US", "UK", "UN", "EU", "AI", "MR", "DR", "ST", "DE", "LA", "LE", "EL",
+        "NOT", "BUT", "ALL", "NEW", "OLD", "ONE", "TWO", "MAN", "MEN", "ART", "LAW",
+        "WAR", "GOD", "HIS", "HER", "ITS", "OUR", "WHO", "HOW", "WHY", "ANY", "OUT",
+        "OFF", "DAY", "MAY", "CAN", "HAS", "HAD", "WAS", "ARE", "YET", "NOR", "PER",
+        "VIA", "FEW", "OWN", "II", "III", "IV", "VI", "IX", "XI", "XX",
+    )
+    private val chapterNoteMarks = "*†‡§‖¶⁰¹²³⁴⁵⁶⁷⁸⁹"
+    /**
+     * A wrapped first sentence can end a few lines past the old four-line window.
+     * Eight still reached a later table caption, and sixteen reached the next page's header.
+     */
+    private const val WRAPPED_BODY_LINE_CAP = 6
+    private val openingTitleMarks = "\"'“”‘’«»「『（([<"
+    /** Chapter lines name societies and journals. The shared affiliation cue treats those words as bylines. */
+    private val chapterAffiliation = Regex(
+        """(?i)\b(?:university|college|institute|department|school\s+of|faculty|academy|museum|laboratory|hospital|clinic)\b""",
+    )
+    private val sectionOnly = Regex(
+        """(?i)^(?:abstract|introduction|background|contents|preface|foreword|references|bibliography|acknowledgements|summary|conclusion|index|appendix)$""",
+    )
     private val explicitYearLine = Regex("""(?im)^(?:Pub\.?\s*year|Publication\s+Date|Source|Published|Date|Year)\s*[:：].*?(?<!\d)(1[89]\d{2}|20\d{2})(?!\d)""")
     private val downloadNoiseLine = Regex("""(?i)downloaded|accessed|printed on|retrieved|terms of use|stable url|copyright|©""")
     private val coverAuthor = Regex("""(?im)^(?:Author(?:\(s\))?|By)\s*[:：]\s*(.+)$""")
@@ -215,7 +258,8 @@ internal object LiteratureMetadata {
         firstPagesText: List<String>,
     ): LiteraturePaperMeta {
         val info = runCatching { pdf?.documentInformation }.getOrNull()
-        val pdfTitle = info?.title?.let(LiteratureTextNorm::decodeHtmlEntities)?.takeIf { isUsefulTitle(it) }
+        val pdfTitle = info?.title?.let(LiteratureTextNorm::decodeHtmlEntities)
+            ?.takeIf { isUsefulTitle(it) && !isFileSlug(it) }
         val pdfAuthor = info?.author?.let(LiteratureTextNorm::decodeHtmlEntities)?.let(::formatAuthorList)?.takeIf { isUsefulAuthor(it) }
         val pdfMetaYears = buildSet {
             listOfNotNull(info?.subject, info?.keywords, info?.title).forEach { s ->
@@ -274,26 +318,46 @@ internal object LiteratureMetadata {
             }
         }
 
-        val page1 = firstPagesText.firstOrNull().orEmpty()
-        val frontText = firstPagesText.take(2).joinToString("\n")
+        val pages = firstPagesText.take(6)
+        val page1 = pages.firstOrNull().orEmpty()
+        val frontText = pages.take(2).joinToString("\n")
         val frontLines = page1.lines().map(String::trim).filter(String::isNotEmpty)
 
         val academicHeader = extractAcademicFrontHeader(frontLines)
         val labeledAuthor = extractLabeledAuthor(page1, frontLines)
-        val explicitPageTitle = extractFrontPageTitle(page1, frontLines)
-            ?.let(LiteratureTextNorm::decodeHtmlEntities)
+        val labeled = collectLabeledTitles(pages)
+        val chapterLabeled = labeled.firstOrNull { it.kind == "chapter" || it.kind == "article" }?.title
+        val workLabeled = labeled.firstOrNull { it.kind == "work" }?.title
+        val bookLabeled = labeled.firstOrNull { it.kind == "book" }?.title
+        val pageTitleSpecial = extractFrontPageTitle(frontLines)?.let(::sanitizeDisplayTitle)
             ?.takeIf { isUsefulTitle(it) }
+        // A coursepack cover's "Book title:" is the collection. The chapter title is printed on a later page.
+        val collection = bookLabeled ?: pdfTitle
+        // A PDF-info title that is already the work, not a file slug and not the collection, stays.
+        val pdfTitleIsBareWork = pdfTitle != null && bookLabeled == null
+        val bodyChapter = if (chapterLabeled == null && workLabeled == null && pageTitleSpecial == null && collection != null) {
+            val fileWords = filenameContentWords(sourceFilename ?: storedTitle)
+            val glyph = if (pdf != null && !pdfTitleIsBareWork) {
+                largeTypeChapterTitle(pdf, pages, collection, fileWords)
+            } else {
+                null
+            }
+            glyph ?: inBodyChapterTitle(pages, collection)
+        } else {
+            null
+        }
+        val pageTitle = chapterLabeled ?: workLabeled ?: pageTitleSpecial ?: bodyChapter ?: bookLabeled
         val academicPageTitle = academicHeader?.first
-            ?.let(LiteratureTextNorm::decodeHtmlEntities)
+            ?.let(::sanitizeDisplayTitle)
             ?.takeIf { isUsefulTitle(it) }
-        val decodedStored = LiteratureTextNorm.decodeHtmlEntities(storedTitle).takeIf { isUsefulTitle(it) }
+        val decodedStored = LiteratureTextNorm.decodeHtmlEntities(storedTitle)
+            .takeIf { isUsefulTitle(it) && !isFileSlug(it) }
         val storedLooksLikeFilename = decodedStored == null ||
             decodedStored.equals(rawStem, true) ||
             decodedStored.equals(fileStem, true) ||
             decodedStored.equals(strippedStem, true) ||
             (' ' !in decodedStored && '-' in decodedStored)
-        val pageTitle = explicitPageTitle ?: academicPageTitle
-        val knownTitle = pdfTitle ?: explicitPageTitle ?: (if (storedLooksLikeFilename) academicPageTitle else decodedStored) ?: academicPageTitle
+        val knownTitle = pdfTitle ?: pageTitle ?: (if (storedLooksLikeFilename) academicPageTitle else decodedStored) ?: academicPageTitle
         val plainAuthor = (academicHeader?.second ?: extractPlainHeaderAuthor(frontLines, knownTitle))
             ?.takeIf { cand -> knownTitle == null || !titleContainsCandidate(knownTitle, cand) }
         val expandedFileAuthor = fileAuthor?.let { surname -> expandSurnameFromText(surname, frontText) ?: surname }
@@ -307,8 +371,15 @@ internal object LiteratureMetadata {
         )
 
         val preferredStored = decodedStored.takeUnless { storedLooksLikeFilename }
-        val finalTitle = (pdfTitle ?: explicitPageTitle ?: preferredStored ?: academicPageTitle ?: fileTitle ?: decodedStored ?: strippedStem).take(220)
-        // Priority: explicit cover label -> embedded PDF metadata -> heuristic page-1 header -> filename fallback.
+        val unlabeled = if (pdfTitle == null && pageTitle == null && fileTitle == null && preferredStored == null) {
+            unlabeledFrontTitle(frontLines)?.let(::sanitizeDisplayTitle)?.takeIf { isUsefulTitle(it) }
+        } else {
+            null
+        }
+        val finalTitle = sanitizeDisplayTitle(
+            bodyChapter ?: pdfTitle ?: pageTitle ?: preferredStored ?: academicPageTitle ?: fileTitle ?: unlabeled ?: decodedStored ?: strippedStem,
+        ).take(220)
+        // Priority: chapter or article label, then the title printed above the author, then a non-slug stored title.
         val finalAuthor = formatAuthorList((labeledAuthor ?: pdfAuthor ?: plainAuthor ?: expandedFileAuthor).orEmpty())
         return LiteraturePaperMeta(bookId, finalTitle, finalAuthor, finalYear)
     }
@@ -479,17 +550,558 @@ internal object LiteratureMetadata {
         return null
     }
 
-    private fun extractFrontPageTitle(page1: String, lines: List<String>): String? {
-        explicitTitleLine.find(page1)?.groupValues?.get(1)?.trim()?.takeIf { isUsefulTitle(it) }?.let { return it }
-        val mlIdx = lines.indexOfFirst { multilineTitleLabel.matches(it) }
-        if (mlIdx >= 0 && mlIdx + 1 < lines.size) {
-            val first = lines[mlIdx + 1]
-            val second = lines.getOrNull(mlIdx + 2)?.takeIf {
-                !it.contains(':') && !multilineAuthorLabel.matches(it) && !nonTitleLine.containsMatchIn(it) && it.length <= 60
+    private data class LabeledTitle(val kind: String, val title: String)
+
+    /** Chapter and article labels win over a collection's "Book title:". Wrapped lines are joined. */
+    private fun collectLabeledTitles(pages: List<String>): List<LabeledTitle> {
+        val found = mutableListOf<LabeledTitle>()
+        for (page in pages) {
+            val lines = page.lines().map(String::trim).filter(String::isNotEmpty)
+            var index = 0
+            while (index < lines.size) {
+                val match = titledLabel.matchEntire(lines[index])
+                if (match == null) {
+                    index++
+                    continue
+                }
+                val kind = when (match.groupValues[1].lowercase()) {
+                    "chapter title" -> "chapter"
+                    "article title" -> "article"
+                    "book title" -> "book"
+                    else -> "work"
+                }
+                val parts = mutableListOf<String>()
+                val inline = match.groupValues[2].trim()
+                if (inline.isNotEmpty()) parts += inline
+                var next = index + 1
+                while (next < lines.size && parts.size < 4) {
+                    val line = lines[next]
+                    if (titledLabel.matches(line) || fieldStop.matches(line)) break
+                    if (line.length > 80 || line.last() in ".!?。！？") break
+                    parts += line
+                    next++
+                }
+                val joined = sanitizeDisplayTitle(parts.joinToString(" "))
+                if (isUsefulTitle(joined)) found += LabeledTitle(kind, joined)
+                index = maxOf(next, index + 1)
             }
-            val joined = listOfNotNull(first, second).joinToString(" ").trim()
-            if (isUsefulTitle(joined)) return joined
         }
+        return found
+    }
+
+    /**
+     * Letter-spaced capitals arrive as separate fragments ("ROY" "AL"). Join a run of those
+     * fragments, and drop a trailing footnote mark. Ordinary short words stay split.
+     * Years and a spaced "Part 2" are not footnote marks.
+     */
+    private fun polishDisplayChapterTitle(raw: String): String {
+        val stripped = stripTrailingChapterNote(sanitizeDisplayTitle(raw))
+        val tokens = stripped.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        if (tokens.size < 2) return stripped
+        val out = ArrayList<String>(tokens.size)
+        var index = 0
+        while (index < tokens.size) {
+            if (!isSplitCapsFragment(tokens[index])) {
+                out += tokens[index]
+                index++
+                continue
+            }
+            var end = index + 1
+            while (end < tokens.size && isSplitCapsFragment(tokens[end])) end++
+            if (end - index >= 2) out += tokens.subList(index, end).joinToString("")
+            else out += tokens[index]
+            index = end
+        }
+        return out.joinToString(" ")
+    }
+
+    private fun isSplitCapsFragment(token: String): Boolean =
+        token.length in 2..3 && token.all { it in 'A'..'Z' } && token !in splitCapsKeep
+
+    private fun stripTrailingChapterNote(raw: String): String {
+        var end = raw.length
+        while (end > 0 && raw[end - 1].isWhitespace()) end--
+        while (end > 0) {
+            val mark = raw[end - 1]
+            if (mark in chapterNoteMarks) {
+                end--
+                while (end > 0 && raw[end - 1].isWhitespace()) end--
+                continue
+            }
+            if (mark.isDigit()) {
+                var start = end
+                while (start > 0 && raw[start - 1].isDigit()) start--
+                val glued = end - start in 1..2 && start > 0 && raw[start - 1].isLetter()
+                if (!glued) break
+                end = start
+                while (end > 0 && raw[end - 1].isWhitespace()) end--
+                continue
+            }
+            break
+        }
+        return raw.substring(0, end).trim()
+    }
+
+    private data class GlyphWord(val text: String, val x: Float, val y: Float, val pointSize: Float)
+    private data class GlyphLine(val text: String, val yNorm: Float, val pointSize: Float)
+
+    /**
+     * Chapter titles in the first pages, set in larger type in the upper part of the page,
+     * then a body paragraph. The first hit is not used: a clipped half-page can qualify
+     * before the real chapter. A person-name line is never a title. A large line whose
+     * neighbor above is the same size but failed the title check is a cut from the middle.
+     * When the file name shares words with one candidate, that candidate wins.
+     */
+    private fun largeTypeChapterTitle(
+        pdf: BookPdfDocument,
+        pages: List<String>,
+        bookTitle: String,
+        fileWords: Set<String>,
+    ): String? {
+        val bookKey = titleKey(bookTitle)
+        val limit = minOf(6, pdf.numberOfPages)
+        if (limit <= 0 || bookKey.isEmpty()) return null
+        val repeated = repeatedOpeningLines(pages)
+        val found = mutableListOf<String>()
+        for (pageIndex in 0 until limit) {
+            val lines = runCatching { pageGlyphLines(pdf, pageIndex) }.getOrDefault(emptyList())
+            if (lines.isEmpty()) continue
+            val plain = pages.getOrNull(pageIndex)?.takeIf { it.isNotBlank() }
+                ?: lines.joinToString("\n") { it.text }
+            if (courseCoverOrCopyrightPage(plain)) continue
+            val bodySize = bodyPointSize(lines) ?: continue
+            found += chapterCandidates(lines, bodySize, repeated, bookKey)
+        }
+        return pickChapterCandidate(found, fileWords)
+    }
+
+    private fun chapterCandidates(
+        lines: List<GlyphLine>,
+        bodySize: Float,
+        repeated: Set<String>,
+        bookKey: String,
+    ): List<String> {
+        val large = bodySize * 1.15f
+        val found = mutableListOf<String>()
+        var index = 0
+        while (index < lines.size) {
+            val line = lines[index]
+            if (line.yNorm >= 0.45f) break
+            if (headerKey(line.text) in repeated) {
+                index++
+                continue
+            }
+            val piece = polishDisplayChapterTitle(line.text)
+            // A single title-case line can look like a name. Reject that only after the
+            // following large lines are joined, or a real chapter's first line is dropped.
+            if (line.pointSize < large || !chapterLine(piece) || cutFromTheLineAbove(lines, index)) {
+                index++
+                continue
+            }
+            val run = mutableListOf(piece)
+            var cursor = index + 1
+            while (cursor < lines.size && run.size < 4) {
+                val next = lines[cursor]
+                if (next.yNorm >= 0.45f || next.pointSize < large) break
+                if (headerKey(next.text) in repeated) break
+                val nextPiece = polishDisplayChapterTitle(next.text)
+                if (!chapterLine(nextPiece)) break
+                run += nextPiece
+                cursor++
+            }
+            index = cursor
+            if (!followedByBodyParagraph(lines, cursor, bodySize)) continue
+            val title = polishDisplayChapterTitle(run.joinToString(" "))
+            if (personNameLine.matches(title)) continue
+            val key = titleKey(title)
+            if (key.isEmpty() || !isUsefulTitle(title)) continue
+            if (key == bookKey || bookKey.startsWith(key) || key.startsWith(bookKey)) continue
+            found += title
+        }
+        return found
+    }
+
+    /** The line above is the same size and is not itself a title, so this line is a clipped remnant. */
+    private fun cutFromTheLineAbove(lines: List<GlyphLine>, index: Int): Boolean {
+        if (index <= 0) return false
+        val line = lines[index]
+        val above = lines[index - 1]
+        if (line.yNorm + 0.005f < above.yNorm || line.yNorm - above.yNorm > 0.08f) return false
+        val sameSize = above.pointSize >= line.pointSize * 0.92f && line.pointSize >= above.pointSize * 0.92f
+        if (!sameSize) return false
+        val aboveText = polishDisplayChapterTitle(above.text)
+        return !chapterLine(aboveText) || personNameLine.matches(aboveText)
+    }
+
+    private fun filenameContentWords(raw: String): Set<String> {
+        val stem = raw.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("""(?i)\.(?:pdf|epub|txt|md|markdown)$"""), "")
+        return titleKey(stem.replace('_', ' ').replace('-', ' ')).split(' ')
+            .filter { word ->
+                word.length >= 4 && word.none(Char::isDigit) && word !in titleSmallWords && word !in nonSurnameLead
+            }
+            .toSet()
+    }
+
+    private fun sharedTitleWords(title: String, fileWords: Set<String>): Int {
+        if (fileWords.isEmpty()) return 0
+        val words = titleKey(title).split(' ')
+            .filter { it.length >= 4 && it.none(Char::isDigit) }
+            .toSet()
+        return words.intersect(fileWords).size
+    }
+
+    /** A file name that repeats the chapter's opening words outranks a clipped large line. */
+    private fun pickChapterCandidate(found: List<String>, fileWords: Set<String>): String? {
+        if (found.isEmpty()) return null
+        val need = if (fileWords.size <= 1) fileWords.size else 2
+        val overlapped = if (need == 0) emptyList() else found.filter { sharedTitleWords(it, fileWords) >= need }
+        val pool = if (overlapped.isNotEmpty()) overlapped else found
+        return pool.maxWithOrNull(compareBy<String>({ sharedTitleWords(it, fileWords) }, { it.length }))
+    }
+
+    /** Body size is the common size of the smaller prose, so a few title glyphs do not set it. */
+    private fun bodyPointSize(lines: List<GlyphLine>): Float? {
+        val prose = lines.filter { line ->
+            line.text.any(Char::isLowerCase) && line.text.count(Char::isLetter) >= 8
+        }
+        if (prose.isEmpty()) return null
+        val maxSize = prose.maxOf { it.pointSize }
+        val smaller = prose.filter { it.pointSize <= maxSize * 0.92f }
+        val pool = if (smaller.sumOf { it.text.count(Char::isLetter) } >= 40) smaller else prose
+        return modalPointSize(pool)
+    }
+
+    private fun modalPointSize(lines: List<GlyphLine>): Float? {
+        val buckets = mutableMapOf<Int, Int>()
+        for (line in lines) {
+            val letters = line.text.count(Char::isLetter)
+            if (letters == 0) continue
+            val bucket = (line.pointSize * 2f).roundToInt()
+            buckets[bucket] = (buckets[bucket] ?: 0) + letters
+        }
+        val mode = buckets.maxByOrNull { it.value }?.key ?: return null
+        return mode / 2f
+    }
+
+    /**
+     * Lines after the large title. A short affiliation, byline, or abstract label does not count.
+     * The paragraph needs lowercase prose of at least 40 letters.
+     */
+    private fun followedByBodyParagraph(lines: List<GlyphLine>, start: Int, bodySize: Float): Boolean {
+        var letters = 0
+        var lower = false
+        var seen = 0
+        for (index in start until lines.size) {
+            if (index - start >= 12 || seen >= 8) break
+            val line = lines[index]
+            val text = line.text.trim()
+            if (text.isEmpty()) continue
+            if (line.pointSize >= bodySize * 1.15f) break
+            val letterCount = text.count(Char::isLetter)
+            if (letterCount == 0) continue
+            val affiliationOnly = letterCount < 40 && chapterAffiliation.containsMatchIn(text)
+            val bylineOnly = letterCount < 40 && (
+                personNameLine.matches(text) || text.equals("abstract", true) || text.equals("summary", true)
+                )
+            if (affiliationOnly || bylineOnly) continue
+            letters += letterCount
+            if (text.any(Char::isLowerCase)) lower = true
+            seen++
+            if (letters >= 40 && lower) return true
+        }
+        return false
+    }
+
+    private fun pageGlyphLines(pdf: BookPdfDocument, pageIndex: Int): List<GlyphLine> {
+        val page = pdf.getPage(pageIndex)
+        val height = page.cropBox.height
+        if (height <= 0f) return emptyList()
+        val words = mutableListOf<GlyphWord>()
+        val stripper = object : ReadingOrderStripper() {
+            override fun writeString(text: String, textPositions: List<BookPdfTextPosition>) {
+                var startX = 0f
+                var end = 0f
+                var y = 0f
+                var pointSize = 0f
+                val token = StringBuilder()
+                fun flush() {
+                    if (token.isNotEmpty() && token.any { !it.isWhitespace() }) {
+                        words += GlyphWord(token.toString(), startX, y, pointSize)
+                    }
+                    token.clear()
+                }
+                for (glyph in textPositions) {
+                    val u = glyph.unicode
+                    if (u.isNullOrEmpty() || u.all { it == ' ' || it == '\t' || it == '\r' || it == '\n' }) {
+                        flush()
+                        continue
+                    }
+                    val glyphX = glyph.xDirAdj
+                    val pt = abs(glyph.yScale).takeIf { it > 0f } ?: glyph.fontSizeInPt.coerceAtLeast(1f)
+                    // The same gap that splits letter-spaced capitals in the text layer.
+                    if (token.isNotEmpty() && (glyphX - end > glyph.widthOfSpace.coerceAtLeast(1f) * 0.6f ||
+                            abs(glyph.yDirAdj - y) > pt * 0.45f)) flush()
+                    if (token.isEmpty()) {
+                        startX = glyphX
+                        y = glyph.yDirAdj
+                        pointSize = pt
+                    } else if (pt > pointSize) {
+                        pointSize = pt
+                    }
+                    token.append(u)
+                    end = glyphX + glyph.widthDirAdj
+                }
+                flush()
+            }
+        }
+        stripper.startPage = pageIndex + 1
+        stripper.endPage = pageIndex + 1
+        stripper.sortByPosition = true
+        stripper.writeText(pdf, StringWriter())
+        if (words.isEmpty()) return emptyList()
+        val rows = mutableListOf<MutableList<GlyphWord>>()
+        for (word in words.sortedBy { it.y }) {
+            val row = rows.lastOrNull()?.takeIf { abs(it.first().y - word.y) <= maxOf(1.5f, word.pointSize * 0.35f) }
+                ?: mutableListOf<GlyphWord>().also { rows += it }
+            row += word
+        }
+        return rows.map { row ->
+            val ordered = row.sortedBy { it.x }
+            GlyphLine(
+                text = ordered.joinToString(" ") { it.text },
+                yNorm = ordered.first().y / height,
+                pointSize = ordered.maxOf { it.pointSize },
+            )
+        }
+    }
+
+    /**
+     * The line printed above the chapter's own author, after the coursepack cover.
+     * A later section heading is not used: it is followed by a sentence, not by the author.
+     */
+    private fun inBodyChapterTitle(pages: List<String>, bookTitle: String): String? {
+        val bookKey = titleKey(bookTitle)
+        val repeated = repeatedOpeningLines(pages)
+        pages.forEachIndexed { pageIndex, page ->
+            if (courseCoverOrCopyrightPage(page)) return@forEachIndexed
+            val lines = page.lines().map(String::trim).filter(String::isNotEmpty).take(24)
+            val start = if (pageIndex == 0) {
+                val lastLabel = lines.indexOfLast { titledLabel.matches(it) || fieldStop.matches(it) }
+                if (lastLabel < 0) lines.size else lastLabel + 1
+            } else {
+                0
+            }
+            for (index in start until lines.size) {
+                chapterAt(lines, index, bookKey, repeated)?.let { return it }
+            }
+        }
+        return wrappedChapterTitle(pages, bookKey, repeated)
+    }
+
+    /**
+     * A chapter printed under the coursepack cover can be two or more title lines and then the
+     * first sentence, with no author line between them. A single section heading is not this.
+     */
+    private fun wrappedChapterTitle(pages: List<String>, bookKey: String, repeated: Set<String>): String? {
+        pages.forEachIndexed { pageIndex, page ->
+            if (courseCoverOrCopyrightPage(page)) return@forEachIndexed
+            val lines = page.lines().map(String::trim).filter(String::isNotEmpty).take(24)
+            val start = if (pageIndex == 0) {
+                val lastLabel = lines.indexOfLast { titledLabel.matches(it) || fieldStop.matches(it) }
+                if (lastLabel < 0) lines.size else lastLabel + 1
+            } else {
+                0
+            }
+            var index = start
+            while (index < lines.size) {
+                val raw = lines[index]
+                val line = polishDisplayChapterTitle(raw)
+                if (headerKey(raw) in repeated) {
+                    index++
+                    continue
+                }
+                if (!chapterLine(line)) {
+                    if (line.length >= 40 && line.last() in ".!?。！？") return@forEachIndexed
+                    index++
+                    continue
+                }
+                val run = mutableListOf<String>()
+                while (index < lines.size && run.size < 4 && headerKey(lines[index]) !in repeated) {
+                    val piece = polishDisplayChapterTitle(lines[index])
+                    if (!chapterLine(piece)) break
+                    run += piece
+                    index++
+                }
+                // The first body line may be wrapped, so the period can sit on a later line.
+                if (run.size >= 2 && followedByBodySentence(lines, index)) {
+                    val title = polishDisplayChapterTitle(run.joinToString(" "))
+                    val key = titleKey(title)
+                    val usable = key.isNotEmpty() && key != bookKey && !bookKey.startsWith(key) && !key.startsWith(bookKey) &&
+                        isUsefulTitle(title)
+                    if (usable) return title
+                }
+                // One section heading, or a title already claimed by the author-line path, ends this page.
+                return@forEachIndexed
+            }
+        }
+        return null
+    }
+
+    /**
+     * Running headers repeat at the top of the page. A trailing folio makes the raw strings differ,
+     * so the comparison ignores that number. A chapter title printed once is not a header.
+     */
+    private fun repeatedOpeningLines(pages: List<String>): Set<String> {
+        val counts = mutableMapOf<String, Int>()
+        for (page in pages) {
+            page.lines().map(String::trim).filter { it.length in 4..80 }.take(5).map(::headerKey)
+                .filter { it.length >= 4 }
+                .toSet()
+                .forEach { key -> counts[key] = (counts[key] ?: 0) + 1 }
+        }
+        return counts.filterValues { it >= 2 }.keys
+    }
+
+    private fun headerKey(line: String): String {
+        var text = line.trim()
+        text = text.replace(Regex("""(?i)\s+(?:pp?\.?\s*)?\d{1,4}(?:\s*[-–—]\s*\d{1,4})?\s*$"""), "")
+        text = text.replace(Regex("""(?i)^(?:pp?\.?\s*)?\d{1,4}(?:\s*[-–—]\s*\d{1,4})?\s+"""), "")
+        return text.lowercase().replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+    }
+
+    private fun chapterAt(lines: List<String>, index: Int, bookKey: String, repeated: Set<String>): String? {
+        val raw = lines[index]
+        val line = polishDisplayChapterTitle(raw)
+        if (headerKey(raw) in repeated || !chapterLine(line)) return null
+        var title = line
+        var nextIndex = index + 1
+        while (nextIndex < lines.size && title.split(Regex("""\s+""")).size < 18) {
+            val secondRaw = lines[nextIndex]
+            val second = polishDisplayChapterTitle(secondRaw)
+            if (headerKey(secondRaw) in repeated) break
+            if (chapterLine(second) && second.substringBefore(' ').lowercase() in titleSmallWords) {
+                title = "$title $second"
+                nextIndex++
+            } else {
+                break
+            }
+        }
+        val after = lines.getOrNull(nextIndex).orEmpty()
+        // A rights line that names a university is the cover notice, not the author's affiliation.
+        if (rightsNoticeLine(after) || !opensChapter(after)) return null
+        // The author sits directly above an affiliation. The chapter title sits above the author.
+        if (personNameLine.matches(title) && (chapterAffiliation.containsMatchIn(after) || after.equals("abstract", true) || after.equals("summary", true))) {
+            return null
+        }
+        val look = lines.subList(nextIndex, minOf(lines.size, nextIndex + 6))
+        // An affiliation alone does not confirm the chapter. A byline still needs an abstract or a sentence.
+        val confirmed = look.any { line ->
+            if (rightsNoticeLine(line)) return@any false
+            line.equals("abstract", true) || line.equals("summary", true) ||
+                (line.length >= 40 && endsWithSentence(line))
+        }
+        if (!confirmed) return null
+        title = polishDisplayChapterTitle(title)
+        val key = titleKey(title)
+        if (key.isEmpty() || key == bookKey || bookKey.startsWith(key) || key.startsWith(bookKey)) return null
+        return title
+    }
+
+    private fun chapterLine(line: String): Boolean {
+        if (line.length !in 12..160 || line.last() in ".!?。！？") return false
+        if (titledLabel.matches(line) || fieldStop.matches(line) || sectionOnly.matches(line)) return false
+        if (!isUsefulTitle(line) || chapterAffiliation.containsMatchIn(line)) return false
+        if (nonTitleLine.containsMatchIn(line)) return false
+        val words = line.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        if (words.size !in 2..18) return false
+        return words.all(::titleCaseWord)
+    }
+
+    /** A wrapped chapter line can open its last word with a quotation mark. */
+    private fun titleCaseWord(word: String): Boolean {
+        val core = word.dropWhile { it in openingTitleMarks }
+        val token = core.ifEmpty { word }
+        if (token.lowercase() in titleSmallWords) return true
+        val letter = token.firstOrNull() ?: return false
+        return letter.isUpperCase()
+    }
+
+    /**
+     * Body after a wrapped chapter title may break before the period.
+     * Join a few following lines, then require the period. Sixteen reached a later header.
+     * A short finished line, or a rights notice, is not this sentence.
+     * A wrapped sentence that merely mentions a rights word still counts.
+     */
+    private fun followedByBodySentence(lines: List<String>, index: Int): Boolean {
+        if (index >= lines.size || opensChapter(lines[index])) return false
+        val buf = StringBuilder()
+        var cursor = index
+        var parts = 0
+        var skippedNotices = 0
+        while (cursor < lines.size && parts < WRAPPED_BODY_LINE_CAP) {
+            val line = lines[cursor]
+            if (standaloneRightsNotice(line)) {
+                if (buf.isNotEmpty()) {
+                    val soFar = buf.toString().trim()
+                    return endsWithSentence(soFar) && soFar.length >= 40
+                }
+                skippedNotices++
+                if (skippedNotices > 2) return false
+                cursor++
+                continue
+            }
+            if (parts > 0 && (opensChapter(line) || chapterLine(line))) return false
+            if (buf.isNotEmpty()) buf.append(' ')
+            buf.append(line)
+            parts++
+            cursor++
+            val text = buf.toString().trim()
+            if (!endsWithSentence(text)) continue
+            return text.length >= 40
+        }
+        return false
+    }
+
+    /**
+     * A coursepack cover, or a sheet whose subject is the rights notice.
+     * Two incidental mentions on a chapter page do not make that page a copyright sheet.
+     */
+    private fun courseCoverOrCopyrightPage(page: String): Boolean {
+        if (coverFieldLabel.containsMatchIn(page)) return true
+        val lines = page.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
+        if (lines.isEmpty()) return false
+        val rights = lines.count(::rightsNoticeLine)
+        return rights >= 2 && rights * 2 > lines.size
+    }
+
+    private fun rightsNoticeLine(line: String): Boolean = nonTitleLine.containsMatchIn(line)
+
+    /** The line leads with the notice. A sentence that only mentions the word does not. */
+    private fun standaloneRightsNotice(line: String): Boolean {
+        val core = line.trim().dropWhile { it in openingTitleMarks }
+        val match = nonTitleLine.find(core) ?: return false
+        return match.range.first <= 12
+    }
+
+    private fun endsWithSentence(text: String): Boolean {
+        var end = text.length
+        while (end > 0 && text[end - 1] in openingTitleMarks) end--
+        if (end == 0) return false
+        return text[end - 1] in ".!?。！？"
+    }
+
+    private fun opensChapter(line: String): Boolean {
+        if (line.isEmpty()) return false
+        // An affiliation is not enough. The chapter still needs an author, an abstract, or a paragraph.
+        if (personNameLine.matches(line)) return true
+        return line.equals("abstract", true) || line.equals("summary", true)
+    }
+
+    private fun titleKey(raw: String): String =
+        sanitizeDisplayTitle(raw).lowercase().replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+
+    private fun extractFrontPageTitle(lines: List<String>): String? {
         val refArtIdx = lines.indexOfFirst { it.equals("REFERENCE ARTICLE", true) }
         if (refArtIdx >= 0 && refArtIdx + 1 < lines.size) {
             val cand = lines[refArtIdx + 1].trim()
@@ -501,6 +1113,34 @@ internal object LiteratureMetadata {
             if (candidate.length in 6..180 && isUsefulTitle(candidate)) return candidate
         }
         return null
+    }
+
+    /** Used only when the file title and the stored title are both missing or are file slugs. */
+    private fun unlabeledFrontTitle(lines: List<String>): String? {
+        val header = lines.take(14)
+        for (i in header.indices) {
+            val line = header[i]
+            if (line.length !in 12..160 || line.last() in ".!?。！？") continue
+            if (!isUsefulTitle(line) || personNameLine.matches(line) || affiliationCue.containsMatchIn(line)) continue
+            if (nonTitleLine.containsMatchIn(line)) continue
+            val words = line.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+            if (words.size !in 3..22) continue
+            val look = header.subList(i + 1, minOf(header.size, i + 5))
+            val followedByByline = look.any { next ->
+                personNameLine.matches(next) || affiliationCue.containsMatchIn(next) ||
+                    next.equals("abstract", true) || next.equals("summary", true)
+            }
+            if (followedByByline) return line
+        }
+        return null
+    }
+
+    internal fun isFileSlug(raw: String): Boolean {
+        val clean = raw.trim().removeSuffix(".pdf").removeSuffix(".PDF")
+        if (clean.isEmpty() || clean.any { it.isWhitespace() }) return false
+        val parts = clean.split('-', '_', '–', '—').filter { it.isNotEmpty() }
+        if (parts.size < 3) return false
+        return parts.any { part -> part.length == 4 && part.all(Char::isDigit) }
     }
 
     private fun resolveConsensusYear(
@@ -1342,6 +1982,64 @@ internal object LiteraturePdfLayout {
     }
 
     private val noteLabel = Regex("""(?:\d{1,3}[.)]?|\[\d{1,3}]|[*†‡§])""")
+    private val edgeFolios = ThreadLocal<MutableMap<Int, MutableList<Int>>>()
+
+    /** Arabic page digits seen on the header or footer of [page] during the latest [extract] on this thread. */
+    fun consumeEdgeFolios(page: Int): List<Int> {
+        val found = edgeFolios.get()?.remove(page).orEmpty()
+        return found.distinct()
+    }
+
+    private fun rememberEdgeFolios(page: Int, values: List<Int>) {
+        if (values.isEmpty()) return
+        val map = edgeFolios.get() ?: mutableMapOf<Int, MutableList<Int>>().also { edgeFolios.set(it) }
+        map.getOrPut(page) { mutableListOf() }.addAll(values)
+    }
+
+    /**
+     * Page digits in the top or bottom band. Repeated ones are removed from the reading text
+     * before words are built, so the printed-page chain has to see them here.
+     */
+    private fun marginFolioValues(positions: List<BookPdfTextPosition>, height: Float): List<Int> {
+        if (height <= 0f) return emptyList()
+        val band = positions.filter {
+            it.dir == 0f && (it.yDirAdj < height * 0.07f || it.yDirAdj > height * 0.94f)
+        }
+        if (band.isEmpty()) return emptyList()
+        val found = mutableListOf<Int>()
+        for (row in band.groupBy { it.yDirAdj.roundToInt() }.values) {
+            val tokens = mutableListOf<String>()
+            val field = StringBuilder()
+            var right = Float.NEGATIVE_INFINITY
+            fun finish() {
+                val text = field.toString().trim()
+                if (text.isNotEmpty()) tokens += text
+                field.clear()
+            }
+            for (glyph in row.sortedBy { it.xDirAdj }) {
+                if (glyph.xDirAdj - right > maxOf(12f, glyph.heightDir * 2)) finish()
+                field.append(glyph.unicode.orEmpty())
+                right = glyph.xDirAdj + glyph.widthDirAdj
+            }
+            finish()
+            if (tokens.isEmpty()) continue
+            fun take(token: String, alone: Boolean) {
+                val match = folio.matchEntire(token.trim()) ?: return
+                val raw = match.groupValues[1]
+                if (!raw.all(Char::isDigit)) return
+                val value = raw.toIntOrNull() ?: return
+                if (value !in 1..9999) return
+                if (!alone && value in 1500..2099) return
+                found += value
+            }
+            val joined = tokens.joinToString(" ")
+            take(joined, tokens.size == 1)
+            take(tokens.first(), tokens.size == 1)
+            if (tokens.size > 1) take(tokens.last(), alone = false)
+            LiteraturePrintedPages.rangeStart(joined)?.let { found += it }
+        }
+        return found
+    }
 
     private fun insideCropBox(position: BookPdfTextPosition, crop: BookPdfRectangle): Boolean {
         val tm = position.textMatrix
@@ -1358,6 +2056,7 @@ internal object LiteraturePdfLayout {
                                             val addedNoteWords: Int)
 
     fun extract(pdf: BookPdfDocument, page: Int, trace: ((FootnoteLayoutTrace) -> Unit)? = null): List<GuideRegion> {
+        edgeFolios.get()?.remove(page)
         val pdfPage = pdf.getPage(page - 1)
         val crop = pdfPage.cropBox
         val graphics = pageGraphics(pdfPage)
@@ -1375,6 +2074,9 @@ internal object LiteraturePdfLayout {
                 super.processTextPosition(position)
             }
             override fun writePage() {
+                if (pdfPage.rotation == 0) {
+                    rememberEdgeFolios(page, charactersByArticle.flatMap { marginFolioValues(it, crop.height) })
+                }
                 scanLayer = glyphs > 0 && (graphics.textBehindScan || hiddenGlyphs.toLong() * 10 >= glyphs.toLong() * 9)
                 // OCR word boxes can overlap. Sorting their individual glyphs interleaves letters.
                 if (scanLayer) sortByPosition = false
@@ -1607,9 +2309,36 @@ internal object LiteraturePdfLayout {
             val lines = rows.mapNotNull { row -> row.words.filter { it in members }.takeIf { it.isNotEmpty() } }
             if (lines.isEmpty()) return@mapNotNull null
             val edgeLines = (lines.take(2) + lines.takeLast(2))
+            val wideFolios = mutableListOf<Int>()
+            for (line in edgeLines) {
+                val tokens = line.map { it.text.trim() }.filter { it.isNotEmpty() }
+                if (tokens.isEmpty()) continue
+                fun take(token: String, alone: Boolean) {
+                    val match = folio.matchEntire(token) ?: return
+                    val raw = match.groupValues[1]
+                    if (!raw.all(Char::isDigit)) return
+                    val value = raw.toIntOrNull() ?: return
+                    if (value !in 1..9999) return
+                    if (!alone && value in 1500..2099) return
+                    wideFolios += value
+                }
+                take(tokens.joinToString(" "), tokens.size == 1)
+                take(tokens.first(), tokens.size == 1)
+                if (tokens.size > 1) take(tokens.last(), alone = false)
+                LiteraturePrintedPages.rangeStart(tokens.joinToString(" "))?.let { wideFolios += it }
+            }
+            val loneBand = (lines.take(4) + lines.takeLast(4)).filter { band -> edgeLines.none { it === band } }
+            for (line in loneBand) {
+                val tokens = line.map { it.text.trim() }.filter { it.isNotEmpty() }
+                if (tokens.size == 1) {
+                    val value = LiteraturePrintedPages.parseFolio(tokens.first())
+                    if (value != null && value !in 1500..2099) wideFolios += value
+                }
+            }
+            rememberEdgeFolios(page, wideFolios)
             val label = edgeLines.firstNotNullOfOrNull { line ->
                 folio.matchEntire(line.joinToString(" ") { it.text })?.groupValues?.get(1)
-            } ?: edgeLines.firstNotNullOfOrNull { line ->
+            } ?: wideFolios.firstOrNull()?.toString() ?: edgeLines.firstNotNullOfOrNull { line ->
                 val candidates = listOf(line.first() to line.getOrNull(1), line.last() to line.getOrNull(line.lastIndex - 1))
                 candidates.firstOrNull { (w, neighbor) ->
                     folio.matches(w.text) && neighbor != null &&

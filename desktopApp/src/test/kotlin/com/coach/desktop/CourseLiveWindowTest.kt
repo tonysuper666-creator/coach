@@ -690,23 +690,29 @@ class CourseLiveWindowTest {
             }
             assertTrue("Expected PDF page label on one-page guide", renderedTexts.any { "PDF 第 2 页" in it })
             assertTrue("Printed page must not be displayed in First-Cut", renderedTexts.none { "印刷第" in it || "印刷页码" in it })
-            System.getenv("COACH_GUIDE_SHOTS")?.let { dir ->
+            fun captureGuide(name: String) = System.getenv("COACH_GUIDE_SHOTS")?.let { dir ->
                 edt {
                     window.renderImmediately()
                     requireNotNull(collectSkiaLayers(window).first().screenshot()).use { bitmap ->
                         org.jetbrains.skia.Image.makeFromBitmap(bitmap).use { image ->
                             requireNotNull(image.encodeToData()).use { png ->
-                                Files.write(Files.createDirectories(Path.of(dir)).resolve("guide-${paper.name}.png"), png.bytes)
+                                Files.write(Files.createDirectories(Path.of(dir)).resolve("$name-${paper.name}.png"), png.bytes)
                             }
                         }
                     }
                 }
             }
+            captureGuide("guide")
+            val citation = text(window, "guide-source-2").substringAfter('“').substringBeforeLast('”')
+            assertTrue(citation.isNotBlank())
             click(window, "guide-source-2")
-            waitFor("jumped to exact PDF page 2 with no sentence highlight", window) {
+            waitFor("cited sentence highlighted on PDF page 2", window) {
                 val st = controller.state.value
-                st.screen == BookScreen.READER && st.page == 2 && st.pendingCourseJump == null
+                st.screen == BookScreen.READER && st.page == 2 && st.pendingCourseJump == null &&
+                    node(window, "remote-highlight")?.config?.getOrNull(SemanticsProperties.ContentDescription)
+                        ?.contains("原句：$citation") == true
             }
+            captureGuide("guide-reader")
             runBlocking { controller.back() }
             waitFor("restored one-page guide after returning from PDF", window) { node(window, "guide-one-page") != null }
             assertEquals(if (repair) 3 else 2, bridge.keys.size)

@@ -514,7 +514,7 @@ internal fun TextbookWorkspace(controller: TextbookController, drafts: AnswerDra
                                         followCourse = detail.courseId
                                     },
                                 ) { source ->
-                                    run { controller.jumpToLiteraturePage(detail.courseId, source.book.id, source.anchor.pdfPage) }
+                                    run { controller.jumpToLiteratureQuote(detail.courseId, source) }
                                 }
                             } else CourseScreen(
                                 detail = detail,

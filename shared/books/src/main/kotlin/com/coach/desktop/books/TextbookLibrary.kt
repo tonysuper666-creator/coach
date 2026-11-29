@@ -2670,6 +2670,10 @@ internal class TextbookLibrary(
         db.cacheForStructure(expected) { ChapterProgressStore.saveCachedPack(db, bookId, chapterId, pack) }
     }
 
+    @Synchronized fun deleteChapterCompanion(bookId: String, chapterId: String, expected: Textbook? = null) = database().use { db ->
+        db.cacheForStructure(expected) { ChapterProgressStore.deleteCachedPack(db, bookId, chapterId) }
+    }
+
     @Synchronized fun recordPageDwell(
         bookId: String,
         tocNodeId: String,

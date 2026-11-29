@@ -41,6 +41,11 @@ import kotlin.test.*
 class BookStructureAndGuideTest {
     private val bookId = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
+    @AfterTest
+    fun resetConnectivityAfter() {
+        CoachConnectivityRegistry.resetForTests()
+    }
+
     @Test fun recognizesExpandedHeadingsTocOffsetsMergeAndSplitBounds() {
         // 1) 标题规则覆盖第X章/节、一、（一）、1.、1.1、§、Chapter/Section
         assertEquals(1, BookStructurePlanner.matchHeadingRule("第一章 绪论")?.level)
@@ -743,10 +748,15 @@ ${body.split("\n\n").joinToString("\n") { "<p>$it</p>" }}
         val guideCalls = mutableListOf<ExplainSectionContext>()
         val selectionCalls = mutableListOf<Triple<String, ExplainSectionContext?, List<FollowUpTurn>>>()
 
+        override fun unifiedUploadClient(): UnifiedBookRemoteClient? = null
+
         override suspend fun load() {
             identity = DesktopIdentity("http://service.test:18791", PairedCredentials("test-device", "test-token"))
             loaded = true
         }
+
+        override suspend fun generateChapterOpenQuestion(input: kotlinx.serialization.json.JsonObject): CourseServerCallResult =
+            CourseServerCallResult(null, "skip open question", ExplainTrouble.Other)
 
         override suspend fun explainSectionGuide(context: ExplainSectionContext, bookPages: Int, requestId: String): SectionGuideResult {
             guideCalls += context

@@ -296,6 +296,8 @@ internal fun SingleBookCompanionPanel(
 
     LaunchedEffect(edition, chapterGroup?.chapterId, explainer.loaded, explainer.identity, aiEnabled, fetchNonce, pageOnly) {
         val group = chapterGroup ?: return@LaunchedEffect
+        val isLoaded = explainer.loaded
+        val currentIdentity = explainer.identity
         val cached = withContext(Dispatchers.IO) { library.cachedChapterCompanion(book.id, group.chapterId) }
         val staleCaptionCache = cached != null && ChapterCompanionGrouping.hasStaleLeadingCaption(book, group, cached)
         if (cached != null && !staleCaptionCache) {
@@ -305,30 +307,36 @@ internal fun SingleBookCompanionPanel(
         val sanitizedCached = if (cached != null && staleCaptionCache) {
             ChapterCompanionGrouping.sanitizeCachedPack(book, group, cached)
         } else null
-        if (pageOnly) {
-            packState = sanitizedCached?.let { CompanionPackState.Ready(it) } ?: CompanionPackState.Idle
+        if (pageOnly && !staleCaptionCache) {
+            packState = CompanionPackState.Idle
             return@LaunchedEffect
         }
-        if (aiEnabled && !explainer.loaded) {
-            packState = CompanionPackState.Loading
+        if (aiEnabled && !isLoaded) {
+            packState = sanitizedCached?.takeIf { pageOnly }?.let { CompanionPackState.Ready(it) } ?: CompanionPackState.Loading
             return@LaunchedEffect
         }
-        if (!aiEnabled || explainer.identity == null) {
+        if (!aiEnabled || currentIdentity == null) {
             if (sanitizedCached != null) {
-                withContext(Dispatchers.IO) { library.saveChapterCompanion(book.id, group.chapterId, sanitizedCached, book) }
+                withContext(Dispatchers.IO) { runCatching { library.saveChapterCompanion(book.id, group.chapterId, sanitizedCached, book) } }
                 packState = CompanionPackState.Ready(sanitizedCached)
             } else {
+                if (staleCaptionCache) {
+                    withContext(Dispatchers.IO) { runCatching { library.deleteChapterCompanion(book.id, group.chapterId, book) } }
+                }
                 packState = CompanionPackState.Idle
             }
             return@LaunchedEffect
         }
-        packState = CompanionPackState.Loading
+        packState = sanitizedCached?.takeIf { pageOnly }?.let { CompanionPackState.Ready(it, expanding = true) } ?: CompanionPackState.Loading
         suspend fun fallbackToSanitizedOrFailed(message: String, trouble: ExplainTrouble) {
             if (sanitizedCached != null) {
-                withContext(Dispatchers.IO) { library.saveChapterCompanion(book.id, group.chapterId, sanitizedCached, book) }
+                withContext(Dispatchers.IO) { runCatching { library.saveChapterCompanion(book.id, group.chapterId, sanitizedCached, book) } }
                 packState = CompanionPackState.Ready(sanitizedCached)
             } else {
-                packState = CompanionPackState.Failed(message, trouble)
+                if (staleCaptionCache) {
+                    withContext(Dispatchers.IO) { runCatching { library.deleteChapterCompanion(book.id, group.chapterId, book) } }
+                }
+                packState = if (pageOnly) CompanionPackState.Idle else CompanionPackState.Failed(message, trouble)
             }
         }
         try {
@@ -348,11 +356,25 @@ internal fun SingleBookCompanionPanel(
                         when (val restRes = explainer.fetchChapterCompanion(restWire, restBlocks)) {
                             is ChapterCompanionFetchResult.Ready -> {
                                 val merged = ChapterCompanionProgressive.merge(firstRes.pack, restRes.pack)
-                                withContext(Dispatchers.IO) { library.saveChapterCompanion(book.id, group.chapterId, merged, book) }
+                                withContext(Dispatchers.IO) { runCatching { library.saveChapterCompanion(book.id, group.chapterId, merged, book) } }
                                 packState = CompanionPackState.Ready(merged, expanding = false)
                             }
                             is ChapterCompanionFetchResult.Failed -> {
-                                packState = CompanionPackState.Ready(firstRes.pack, expanding = false)
+                                val partial = if (sanitizedCached != null) {
+                                    val firstSectionId = firstGroup.sections.single().id
+                                    val restSanitized = sanitizedCached.copy(
+                                        keyPoints = sanitizedCached.keyPoints.filterNot { it.sectionId == firstSectionId },
+                                        pretest = sanitizedCached.pretest.filterNot { it.sectionId == firstSectionId },
+                                        derivations = sanitizedCached.derivations.filterNot { it.sectionId == firstSectionId },
+                                        optionalPractice = sanitizedCached.optionalPractice.filterNot { it.sectionId == firstSectionId },
+                                        exerciseHints = sanitizedCached.exerciseHints.filterNot { it.sectionId == firstSectionId },
+                                    )
+                                    ChapterCompanionProgressive.merge(firstRes.pack, restSanitized)
+                                } else firstRes.pack
+                                if (staleCaptionCache) {
+                                    withContext(Dispatchers.IO) { runCatching { library.saveChapterCompanion(book.id, group.chapterId, partial, book) } }
+                                }
+                                packState = CompanionPackState.Ready(partial, expanding = false)
                             }
                         }
                     }
@@ -365,7 +387,7 @@ internal fun SingleBookCompanionPanel(
                 val blocks = ChapterCompanionGrouping.wireBlocks(companionGroup)
                 when (val res = explainer.fetchChapterCompanion(wire, blocks)) {
                     is ChapterCompanionFetchResult.Ready -> {
-                        withContext(Dispatchers.IO) { library.saveChapterCompanion(book.id, group.chapterId, res.pack, book) }
+                        withContext(Dispatchers.IO) { runCatching { library.saveChapterCompanion(book.id, group.chapterId, res.pack, book) } }
                         packState = CompanionPackState.Ready(res.pack, expanding = false)
                     }
                     is ChapterCompanionFetchResult.Failed -> {

@@ -1538,4 +1538,340 @@ class StanceExplanationTest {
             }
         }
     }
+
+    /**
+     * TON-2016 单测（合成文本）：
+     * 1. 指代在前句（need=prev）：不加模型调用，服务端自动将前一句补进 citations 一起高亮并计作「一致」；
+     * 2. 细节在后句截断（need=next）：超 400 字符截断句自动补入截断点之后的续文并计作「一致」，含对白语气词；
+     * 3. 跨页句（need=prev）：原文块不带页长、确认不了前页块到了页尾，不跨页补引，只引本页并保留「部分」；
+     * 4. 相邻句超出阅读进度（fiction + effectiveReadThroughPage / strictSinglePageOnly）：绝不补引，保持「部分」且不泄露越界页内容；
+     * 5. 古籍篇章序数与常见文言转述词不再误拦，同时保持无关句与无根据事实数字照旧拦截。
+     */
+    @Test
+    fun stanceSemanticVerifyExpandsAdjacentPrevNextCrossPageAndBlocksOutOfProgress() = runBlocking {
+        val bookHash = "3".repeat(64)
+
+        // 1. 指代在前句（need=prev）
+        run {
+            val prevSent = "The apprentice proposed to his elder brother a weekly meal allowance."
+            val curSent = "He quickly agreed to it, and the apprentice saved half of the stipend."
+            val block = "$prevSent $curSent"
+            val pages = listOf(SourcePage("$bookHash:p9:100", 9, block))
+            Harness(enableSemanticVerify = true).use { h ->
+                val gen = """
+                    {"paragraphs":[{"layer":"book","sentences":[
+                      {"text":"兄长很快同意了伙食费方案，学徒省下了一半费用。","anchors":["S1"],"quote":"He quickly agreed to it"}
+                    ]}],"boundary":null}
+                """.trimIndent()
+                val verify = """{"verdicts":[{"index":1,"verdict":"部分","need":"prev"}]}"""
+                h.stub.stream(1, gen, StubTutor.terminal("complete"), StubTutor.DONE)
+                h.stub.completion(verify)
+                val reply = h.reader.explain(
+                    device = "d",
+                    course = "library",
+                    input = json("requestId" to "cc2016a", "kind" to "ask", "question" to "他怎么省钱的？", "stance" to "life"),
+                    quote = "He quickly agreed to it",
+                    pages = pages,
+                    scope = VisibleScope.learner(),
+                )
+                assertEquals(2, h.stub.requests, "补引不得增加额外模型调用")
+                val cites = reply.getValue("layers").jsonArray.single().jsonObject
+                    .getValue("sentences").jsonArray.single().jsonObject
+                    .getValue("citations").jsonArray
+                assertEquals(2, cites.size, "need=prev 必须补入前句一起高亮")
+                assertEquals(prevSent, cites[0].jsonObject.str("quote"))
+                assertEquals(100, cites[0].jsonObject.getValue("startUtf16").jsonPrimitive.int)
+                assertEquals(100 + prevSent.length, cites[0].jsonObject.getValue("endUtf16").jsonPrimitive.int)
+                assertEquals(curSent, cites[1].jsonObject.str("quote"))
+                assertEquals(0, reply.getValue("gate").jsonObject.getValue("partialSentences").jsonPrimitive.int, "补引成功后计作一致")
+                assertEquals(listOf("COACH stance.verify stance=life verdict=PARTIAL_EXPANDED_PREV anchors=S1"), h.verifyLogs)
+                assertTrue(h.verifyLogs.none { "apprentice" in it || "brother" in it }, "日志绝不能包含原文")
+            }
+        }
+
+        // 2. 细节在后句截断（need=next）+ 对白后置语气标签
+        run {
+            val prefix = "Like a gardener who carefully tends one flowerbed at a time " +
+                "instead of attempting to clear the entire hillside of stubborn weeds in a single afternoon, " +
+                "before moving to the next plot across the wide stone terrace and " +
+                "checking every border with steady patience through each season, " +
+                "the craftsman hoped for "
+            val shortQuote = "the quiet satisfaction of seeing on his slate the progress he"
+            val tail = "made in skill, clearing each row of marks until a spotless slate appeared after twelve weeks."
+            val longSent = "$prefix$shortQuote\n$tail"
+            assertTrue(longSent.length > 400, "合成长句需超过 400 UTF-16 以触发截断")
+            val dialogue = "“Do you not wish to know who rented the manor?” cried the host, impatiently."
+            val block = "$longSent\n\n$dialogue"
+            val pages = listOf(SourcePage("$bookHash:p47:200", 47, block))
+            Harness(enableSemanticVerify = true).use { h ->
+                val gen = """
+                    {"paragraphs":[{"layer":"book","sentences":[
+                      {"text":"工匠希望在石板上看到进步并清除标记直至石板干净。","anchors":["S1"],"quote":"$shortQuote"},
+                      {"text":"主人不耐烦地问对方是否想知道谁租下了庄园。","anchors":["S1"],"quote":"Do you not wish to know who rented the manor?"}
+                    ]}],"boundary":null}
+                """.trimIndent()
+                val verify = """{"verdicts":[{"index":1,"verdict":"部分","need":"next"},{"index":2,"verdict":"一致","need":"none"}]}"""
+                h.stub.stream(1, gen, StubTutor.terminal("complete"), StubTutor.DONE)
+                h.stub.completion(verify)
+                val reply = h.reader.explain(
+                    device = "d",
+                    course = "library",
+                    input = json("requestId" to "cc2016b", "kind" to "ask", "question" to "这段说了什么？", "stance" to "life"),
+                    quote = shortQuote,
+                    pages = pages,
+                    scope = VisibleScope.learner(),
+                )
+                assertEquals(2, h.stub.requests)
+                val sents = reply.getValue("layers").jsonArray.single().jsonObject.getValue("sentences").jsonArray
+                assertEquals(2, sents.size)
+                val c0 = sents[0].jsonObject.getValue("citations").jsonArray
+                assertEquals(2, c0.size, "截断长句 need=next 必须补入截断点之后的续文")
+                assertEquals(shortQuote, c0[0].jsonObject.str("quote"))
+                assertEquals(tail, c0[1].jsonObject.str("quote"))
+                val tailStart = block.indexOf(tail)
+                assertEquals(200 + tailStart, c0[1].jsonObject.getValue("startUtf16").jsonPrimitive.int)
+                assertEquals(200 + tailStart + tail.length, c0[1].jsonObject.getValue("endUtf16").jsonPrimitive.int)
+                // 对白后置语气标签由整句扩展直接覆盖
+                val c1 = sents[1].jsonObject.getValue("citations").jsonArray
+                assertEquals(dialogue, c1.single().jsonObject.str("quote"))
+                assertEquals(0, reply.getValue("gate").jsonObject.getValue("partialSentences").jsonPrimitive.int)
+            }
+        }
+
+        // 3. 跨页句（need=prev）：不跨页补引，只引第 6 页并保留「部分」
+        run {
+            val p5Prefix = "The treatise teaches that harmony pervades every hall. "
+            val p5Tail = "It explains that THE LANTERN (the central flame behind all outer forms and, in"
+            val p6Head = "short, everything seen by our senses) is an enduring beacon."
+            val pages = listOf(
+                SourcePage("$bookHash:p5:0", 5, "$p5Prefix$p5Tail"),
+                SourcePage("$bookHash:p6:0", 6, "$p6Head Another principle follows below."),
+            )
+            Harness(enableSemanticVerify = true).use { h ->
+                val gen = """
+                    {"paragraphs":[{"layer":"book","sentences":[
+                      {"text":"书里说明那盏灯是持久不灭的明灯。","anchors":["S2"],"quote":"$p6Head"}
+                    ]}],"boundary":null}
+                """.trimIndent()
+                val verify = """{"verdicts":[{"index":1,"verdict":"部分","need":"prev"}]}"""
+                h.stub.stream(1, gen, StubTutor.terminal("complete"), StubTutor.DONE)
+                h.stub.completion(verify)
+                val reply = h.reader.explain(
+                    device = "d",
+                    course = "library",
+                    input = json(
+                        "requestId" to "cc2016c",
+                        "kind" to "ask",
+                        "question" to "这里讲了什么？",
+                        "stance" to "esoteric",
+                        "guards" to JsonArray(listOf(JsonPrimitive("esoteric"))),
+                        "sectionContext" to json("location" to "Chapter 1"),
+                    ),
+                    quote = p6Head,
+                    pages = pages,
+                    scope = VisibleScope.learner(),
+                )
+                assertEquals(2, h.stub.requests)
+                val cites = reply.getValue("layers").jsonArray.single().jsonObject
+                    .getValue("sentences").jsonArray.single().jsonObject
+                    .getValue("citations").jsonArray
+                assertEquals(1, cites.size, "跨页 need=prev 不得补引前页")
+                assertEquals(6, cites.single().jsonObject.getValue("pdfPage").jsonPrimitive.int)
+                assertEquals(p6Head, cites.single().jsonObject.str("quote"))
+                assertEquals(1, reply.getValue("gate").jsonObject.getValue("partialSentences").jsonPrimitive.int, "补不了引照旧算「部分」")
+                assertEquals(listOf("COACH stance.verify stance=esoteric verdict=PARTIAL anchors=S2"), h.verifyLogs)
+            }
+        }
+
+        // 4. 相邻句超出阅读进度：不准补引（即使 pack 中带入超进度块，或 strictSinglePageOnly 时跨页）
+        run {
+            val p5Text = "The detective paused at the garden gate."
+            val p6Spoiler = "SYNTHETIC_SPOILER_NEXT_PAGE_8888 The butler confessed to stealing the emerald."
+            val packWithOutOfProgress = StanceSourcePack.fromSourcePack(
+                SourcePack(
+                    listOf(
+                        SourcePage("$bookHash:p5:0", 5, p5Text),
+                        SourcePage("$bookHash:p6:0", 6, p6Spoiler),
+                    ),
+                ),
+                BookStance.ORIGINAL,
+            )
+            val checked = assertNotNull(
+                checkedStancePayload(
+                    payload = """{"paragraphs":[{"layer":"book","sentences":[{"text":"侦探在花园门口停下并察觉了真相。","anchors":["S1"],"quote":"$p5Text"}]}],"boundary":null}""",
+                    pack = packWithOutOfProgress,
+                    stance = BookStance.ORIGINAL,
+                    guards = setOf(BookStanceGuard.FICTION),
+                    effectiveReadThroughPage = 5,
+                ),
+            )
+            val verifyItems = extractStanceVerifyItems(
+                result = checked,
+                pack = packWithOutOfProgress,
+                guards = setOf(BookStanceGuard.FICTION),
+                effectiveReadThroughPage = 5,
+            )
+            assertNull(verifyItems.single().adjacentNext, "超进度邻页绝不能进入复核提示词")
+
+            val logs = mutableListOf<String>()
+            val applied = applyStanceSemanticVerdicts(
+                result = checked,
+                verdicts = mapOf(1 to StanceSemanticVerdictEntry(StanceSemanticVerdict.PARTIAL, StanceAdjacentNeed.NEXT)),
+                pack = packWithOutOfProgress,
+                guards = setOf(BookStanceGuard.FICTION),
+                effectiveReadThroughPage = 5,
+                onVerifyLog = logs::add,
+            )
+            val keptSent = (applied.layers.single() as CheckedStanceLayer.Book).sentences.single()
+            assertEquals(1, keptSent.citations.size, "超出阅读进度的邻页绝不准补引")
+            assertEquals(5, keptSent.citations.single().pdfPage)
+            assertEquals(1, applied.partialSentences, "补不了时照旧算部分")
+            assertEquals(0, applied.outOfRange)
+            assertEquals(listOf("COACH stance.verify stance=original verdict=PARTIAL anchors=S1"), logs)
+            assertFalse(p6Spoiler in applied.toResponseJson(1L).toString())
+
+            // strictSinglePageOnly 时，即使前页 p4 < p5 也不准跨页补引
+            val packStrict = StanceSourcePack.fromSourcePack(
+                SourcePack(
+                    listOf(
+                        SourcePage("$bookHash:p4:0", 4, "Earlier page outside strict single page."),
+                        SourcePage("$bookHash:p5:0", 5, p5Text),
+                    ),
+                ),
+                BookStance.KNOWLEDGE,
+            )
+            val strictChecked = assertNotNull(
+                checkedStancePayload(
+                    payload = """{"paragraphs":[{"layer":"book","sentences":[{"text":"侦探停在花园门口。","anchors":["S2"],"quote":"$p5Text"}]}],"boundary":null}""",
+                    pack = packStrict,
+                    stance = BookStance.KNOWLEDGE,
+                    guards = setOf(BookStanceGuard.FICTION),
+                    effectiveReadThroughPage = 5,
+                    strictSinglePageOnly = true,
+                ),
+            )
+            val strictApplied = applyStanceSemanticVerdicts(
+                result = strictChecked,
+                verdicts = mapOf(1 to StanceSemanticVerdictEntry(StanceSemanticVerdict.PARTIAL, StanceAdjacentNeed.PREV)),
+                pack = packStrict,
+                guards = setOf(BookStanceGuard.FICTION),
+                effectiveReadThroughPage = 5,
+                strictSinglePageOnly = true,
+            )
+            assertEquals(1, (strictApplied.layers.single() as CheckedStanceLayer.Book).sentences.single().citations.size)
+            assertEquals(1, strictApplied.partialSentences)
+        }
+    }
+
+    /**
+     * TON-2016 C1-A 误拦回归（合成古籍文本）：
+     * 篇章序数（「第二问」「第三问」）与常见文言白话转述词（樂→高兴/开心、知→理解、慍→怨恼）不再被误判为无根据数字或漏引分句；
+     * 同时无关陈述与无根据事实数字（「九座城池」）仍被严格拦截。
+     */
+    @Test
+    fun classicalDiscourseOrdinalsAndGlossesAreNotFalsePositiveDroppedWhileUnrelatedClaimsStayBlocked() {
+        val bookHash = "2".repeat(64)
+        val block = "一之一\n\n師曰：「讀而時練之，不亦說乎？有友自遠方來，不亦樂乎？人不知而不慍，不亦賢者乎？」"
+        val pack = StanceSourcePack.fromSourcePack(
+            SourcePack(listOf(SourcePage("$bookHash:p2:0", 2, block))),
+            BookStance.CLASSIC,
+        )
+        val payload = """
+            {"paragraphs":[{"layer":"book","sentences":[
+              {"text":"第一问用反问的方式说，读了又经常练习，不也是很快乐的事吗。","anchors":["S1"],"quote":"讀而時練之，不亦說乎"},
+              {"text":"第二问接着说，有朋友从远方来，不也很高兴吗。","anchors":["S1"],"quote":"有友自遠方來，不亦樂乎"},
+              {"text":"第三问说，即使不被理解，也不怨恼，不也是贤者吗。","anchors":["S1"],"quote":"人不知而不慍，不亦賢者乎"},
+              {"text":"第二问说月球上有歌剧院。","anchors":["S1"],"quote":"有友自遠方來，不亦樂乎"},
+              {"text":"这段原文写到了九座城池。","anchors":["S1"],"quote":"有友自遠方來，不亦樂乎"}
+            ]}],"boundary":null}
+        """.trimIndent()
+        val res = assertNotNull(checkedStancePayload(payload, pack, BookStance.CLASSIC))
+        val kept = (res.layers.single() as CheckedStanceLayer.Book).sentences
+        assertEquals(3, kept.size, "三句合法白话转述都应保留，两句无关/编造数字句必须丢弃")
+        assertEquals(2, res.droppedSentences)
+    }
+
+    /**
+     * TON-2016 验收退回回归：普通提问按检索分数排块，补引必须按书、页和页内 UTF-16 区间认邻块，
+     * 不能按发送包里的前后顺序；确认不了原文连续就保留「部分」。
+     */
+    @Test
+    fun `adjacent citation follows source offsets not pack order`() {
+        val book = "bk2016"
+        val first = "The bell rang at noon and"
+        val nearText = " everyone gathered in the yard."
+        val farText = "Much later the river flooded the lower town."
+        // 同页三块按检索分数排成：起点 0、900、紧接第一块终点；第一块终点 == 第三块起点
+        val b0 = StanceSourceBlock("S1", "$book:p3:0", 3, 0, first)
+        val bFar = StanceSourceBlock("S2", "$book:p3:900", 3, 900, farText)
+        val bNear = StanceSourceBlock("S3", "$book:p3:${first.length}", 3, first.length, nearText)
+        val sentence = CheckedStanceSentence(
+            text = "钟声在正午响起，大家聚到院子里。",
+            citations = listOf(CheckedStanceCitation("$book:p3:0", 3, 0, first.length, first)),
+            anchors = listOf("S1"),
+        )
+
+        // 1. 乱序：need=next 必须补原文紧接着的块，而不是包里排在后面的远处块
+        val outOfOrder = findAdjacentCitation(
+            sentence, StanceAdjacentNeed.NEXT, StanceSourcePack(listOf(b0, bFar, bNear)), BookStance.LIFE, emptySet(),
+        )
+        assertNotNull(outOfOrder, "原文紧接着的块在包里时应补引")
+        assertEquals("S3", outOfOrder.anchor)
+        assertEquals(nearText.trim(), outOfOrder.citation.quote)
+        assertEquals(first.length + 1, outOfOrder.citation.startUtf16)
+        assertEquals(first.length + nearText.length, outOfOrder.citation.endUtf16)
+
+        // 2. 缺块：紧接着的块不在包里，不得跳到远处块，保留「部分」
+        val missing = findAdjacentCitation(
+            sentence, StanceAdjacentNeed.NEXT, StanceSourcePack(listOf(b0, bFar)), BookStance.LIFE, emptySet(),
+        )
+        assertNull(missing, "原文连续无法确认时不得补引远处句")
+
+        // 3. need=prev 同理：远处块排在前面也不能当成前句
+        val s2 = CheckedStanceSentence(
+            text = "大家聚到院子里。",
+            citations = listOf(CheckedStanceCitation("$book:p3:${first.length}", 3, first.length + 1, first.length + nearText.length, nearText.trim())),
+            anchors = listOf("S3"),
+        )
+        assertNull(
+            findAdjacentCitation(s2, StanceAdjacentNeed.PREV, StanceSourcePack(listOf(bFar, bNear)), BookStance.LIFE, emptySet()),
+            "前句块不在包里时不得把远处块当前句",
+        )
+        val prevHit = findAdjacentCitation(s2, StanceAdjacentNeed.PREV, StanceSourcePack(listOf(bFar, bNear, b0)), BookStance.LIFE, emptySet())
+        assertEquals("S1", assertNotNull(prevHit).anchor)
+    }
+
+    /** TON-2016 裁定：原文块不带页长，确认不了前页块到了页尾，任何跨页候选都不补引。 */
+    @Test
+    fun `adjacent citation never crosses pages`() {
+        val book = "bk2016x"
+        val p5Head = "The treatise teaches that harmony pervades every hall. "
+        val p5Tail = "It explains that THE LANTERN (the central flame behind all outer forms and, in"
+        val p6Head = "short, everything seen by our senses) is an enduring beacon."
+        // 第 5 页只发送了页中前一段（看起来句子没写完），第 6 页从第 0 位开始
+        val p5 = StanceSourceBlock("S1", "$book:p5:0", 5, 0, "$p5Head$p5Tail")
+        val p6 = StanceSourceBlock("S2", "$book:p6:0", 6, 0, "$p6Head Another principle follows below.")
+        val prevSentence = CheckedStanceSentence(
+            text = "书里说明那盏灯是持久不灭的明灯。",
+            citations = listOf(CheckedStanceCitation("$book:p6:0", 6, 0, p6Head.length, p6Head)),
+            anchors = listOf("S2"),
+        )
+        for (order in listOf(listOf(p5, p6), listOf(p6, p5))) {
+            assertNull(
+                findAdjacentCitation(prevSentence, StanceAdjacentNeed.PREV, StanceSourcePack(order), BookStance.ESOTERIC, emptySet()),
+                "need=prev 不得补引前页",
+            )
+        }
+        val nextSentence = CheckedStanceSentence(
+            text = "书里提到那盏灯。",
+            citations = listOf(CheckedStanceCitation("$book:p5:0", 5, p5Head.length, p5Head.length + p5Tail.length, p5Tail)),
+            anchors = listOf("S1"),
+        )
+        for (order in listOf(listOf(p5, p6), listOf(p6, p5))) {
+            assertNull(
+                findAdjacentCitation(nextSentence, StanceAdjacentNeed.NEXT, StanceSourcePack(order), BookStance.ESOTERIC, emptySet()),
+                "need=next 不得补引后页",
+            )
+        }
+    }
 }

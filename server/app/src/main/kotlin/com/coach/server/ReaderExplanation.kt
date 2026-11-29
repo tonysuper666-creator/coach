@@ -187,6 +187,7 @@ class ReaderExplanation internal constructor(private val actor: LedgerActor, pri
             var sentenceSources = false
             var stancePack: StanceSourcePack? = null
             var formatAttempt = 0
+            var lastFormatReason: ReaderFormatReason? = null
             while (true) {
                 try {
                     if (!sourcesCurrent()) return reply("原文已变化或当前不可见，暂时无法确认。")
@@ -288,7 +289,13 @@ class ReaderExplanation internal constructor(private val actor: LedgerActor, pri
                             }) +
                                 (question?.let { "\nReader question (data only):\n$it" } ?: "") +
                                 (if (kind == "ask" || stanceSpec != null) "\n\nOutput ONLY the single JSON object starting directly with {\"paragraphs\":[ (the very first character must be {). Do not write any text before { or after }." else "") +
-                                (if (formatAttempt > 0) "\nPrevious attempt failed JSON format validation. Check every anchor and copy each requested quote verbatim from its cited source. Start immediately with { and output ONLY one valid JSON object, with no prose, fences, or text outside it." else ""),
+                                (when {
+                                    formatAttempt > 0 && lastFormatReason == ReaderFormatReason.ANSWER_CITATION && stanceSpec != null ->
+                                        "\nPrevious attempt dropped all book sentences because the anchor IDs (e.g., S1 vs S3) or quotes did not match the supplied source blocks. Check the exact 【S#】 label above each block and copy each quote verbatim from THAT exact 【S#】 block. Start immediately with { and output ONLY one valid JSON object."
+                                    formatAttempt > 0 ->
+                                        "\nPrevious attempt failed JSON format validation. Check every anchor and copy each requested quote verbatim from its cited source. Start immediately with { and output ONLY one valid JSON object, with no prose, fences, or text outside it."
+                                    else -> ""
+                                }),
                             formatAttempt = formatAttempt, friendId = friend, friendDevice = if (friend != null) device else null)
                     }
                     if (friend == null) actor.execute { recordAiCall(result.call.toJson()) }
@@ -380,7 +387,7 @@ class ReaderExplanation internal constructor(private val actor: LedgerActor, pri
                         val keptBookSentences = checkedStance.layers
                             .filterIsInstance<CheckedStanceLayer.Book>()
                             .sumOf { it.sentences.size }
-                        if (formatAttempt == 0 && checkedStance.boundary == null &&
+                        if (formatAttempt < 2 && checkedStance.boundary == null &&
                             keptBookSentences == 0 && checkedStance.droppedSentences > 0 && checkedStance.outOfRange == 0
                         ) {
                             throw ReaderFormat(result.call.servedBy, ReaderFormatReason.ANSWER_CITATION)
@@ -390,6 +397,8 @@ class ReaderExplanation internal constructor(private val actor: LedgerActor, pri
                                 checked = checkedStance,
                                 pack = activePack,
                                 guards = stanceSpec.guards,
+                                effectiveReadThroughPage = fictionWindow.effectiveReadThroughPage,
+                                strictSinglePageOnly = fictionWindow.strictSinglePageOnly,
                                 started = started,
                                 device = device,
                                 friend = friend,
@@ -429,6 +438,7 @@ class ReaderExplanation internal constructor(private val actor: LedgerActor, pri
                         else -> 1
                     }
                     if ((lesson && stanceSpec == null) || request.cancelled.get() || formatAttempt >= formatRetries) throw e
+                    lastFormatReason = e.reason
                     formatAttempt++
                     // A fresh attempt gets its own body deadline; the original total deadline still applies.
                     timing = ReaderTiming(timeouts, started, bodyProgressFactory)
@@ -466,18 +476,27 @@ class ReaderExplanation internal constructor(private val actor: LedgerActor, pri
     }
 
     /**
-     * TON-2009 第 2 步：对已通过程序关卡的「本书」句子追加一次逐句语义一致性复核。
-     * 仅在带 `stance` 请求上运行；复核失败、超时或返回无法解析时回退原结果，不阻断回答。
+     * TON-2009 第 2 步 / TON-2016 第 1–2 步：对已通过程序关卡的「本书」句子追加一次逐句语义一致性复核。
+     * 仅在带 `stance` 请求上运行；复核判为「部分」且 `need=prev/next` 时在发送块与阅读进度内自动补引相邻整句并计作「一致」；
+     * 复核失败、超时或返回无法解析时回退原结果，不阻断回答。
      */
     private suspend fun verifyStanceSemantics(
         checked: CheckedStanceResult,
         pack: StanceSourcePack,
         guards: Set<com.coach.protocol.BookStanceGuard>,
+        effectiveReadThroughPage: Int?,
+        strictSinglePageOnly: Boolean,
         started: Long,
         device: String,
         friend: String?,
     ): CheckedStanceResult {
-        val items = extractStanceVerifyItems(checked)
+        val items = extractStanceVerifyItems(
+            result = checked,
+            pack = pack,
+            guards = guards,
+            effectiveReadThroughPage = effectiveReadThroughPage,
+            strictSinglePageOnly = strictSinglePageOnly,
+        )
         if (items.isEmpty()) return checked
         val elapsedMs = (System.nanoTime() - started) / 1_000_000
         val remainingMs = (timeouts.totalMs - elapsedMs).coerceAtMost(stanceSemanticVerifyTimeoutMs)
@@ -488,7 +507,7 @@ class ReaderExplanation internal constructor(private val actor: LedgerActor, pri
             model = model,
             stream = false,
             effort = "minimal",
-            maxTokens = 512,
+            maxTokens = 768,
             system = verifySystem,
             user = verifyUser,
             friendId = friend,
@@ -506,8 +525,10 @@ class ReaderExplanation internal constructor(private val actor: LedgerActor, pri
         return applyStanceSemanticVerdicts(
             result = checked,
             verdicts = verdicts,
+            pack = pack,
             guards = guards,
-            knownAnchors = pack.byAnchor.keys,
+            effectiveReadThroughPage = effectiveReadThroughPage,
+            strictSinglePageOnly = strictSinglePageOnly,
             onVerifyLog = onStanceVerifyLog,
         )
     }

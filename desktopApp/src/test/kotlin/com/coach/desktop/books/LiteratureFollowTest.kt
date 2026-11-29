@@ -10,6 +10,7 @@ import org.apache.pdfbox.pdmodel.font.PDType1Font
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts
 import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.system.measureTimeMillis
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -364,6 +365,55 @@ class LiteratureFollowTest {
         assertEquals(mapped.quote, preferred?.quote)
         val fallback = LiteratureSections.pickStop(listOf(unmapped, mapped), { false }) { true }
         assertEquals(unmapped.quote, fallback?.quote)
+
+        var looked = 0
+        val many = (1..40).map { index ->
+            FollowSentence(
+                "b",
+                1,
+                if (index == 12) {
+                    "The keeper argued that the repository preserved provenance across decades of custody."
+                } else {
+                    "However the archive argued that custody changed after inspection number $index today."
+                },
+            )
+        }
+        val early = LiteratureSections.pickStop(many, {
+            looked++
+            it.quote.startsWith("The keeper argued")
+        }) { true }
+        assertEquals(many[11].quote, early?.quote)
+        assertEquals(12, looked)
+    }
+
+    @Test fun readerPageMatchChecksEachPageOnceAndStaysUnderASecond() {
+        val pages = (1..12).map { number ->
+            val body = (1..80).joinToString("\n") { line ->
+                "Filler sentence $line on page $number stays outside the quoted stop.$line extra residue from the facing column"
+            }
+            number to LiteratureQuoteMap.PageText(body)
+        }.toMap()
+        val hit = "The keeper argued that the repository preserved provenance across decades of custody."
+        val planted = LiteratureQuoteMap.PageText(pages.getValue(4).text + "\n" + hit)
+        val sentences = (1..8).flatMap { section ->
+            (1..40).map { index ->
+                val quote = if (section == 3 && index == 20) hit else
+                    "However the archive argued that custody changed after inspection $section $index today."
+                val page = if (quote == hit) 4 else ((section + index) % 12) + 1
+                FollowSentence("b", page, quote)
+            }
+        }
+        var lookups = 0
+        val elapsed = measureTimeMillis {
+            val picked = LiteratureSections.pickStop(sentences, { sentence ->
+                lookups++
+                val page = if (sentence.quote == hit) planted else pages.getValue(sentence.pdfPage)
+                page.passage("b", sentence.pdfPage, sentence.quote) != null
+            }) { true }
+            assertEquals(hit, picked?.quote)
+        }
+        assertTrue(lookups < sentences.size, "mapped sentence should stop the scan, looked $lookups of ${sentences.size}")
+        assertTrue(elapsed < 1000, "reader-page match took ${elapsed}ms over $lookups lookups")
     }
 
     @Test fun clippedWordBesideAFigureIsNotASection() {
@@ -402,6 +452,8 @@ class LiteratureFollowTest {
         )
         val sections = LiteratureSections.build(book, LiteraturePassages.extractCandidates(book))
         val titles = sections.map { it.title }
+        // TON-1970 (#771) wins: a capitalized sentence with no blank line after a finished figure
+        // caption stays out of the candidate layer. Cheselde, the clipped word beside the plate, must not become a section name.
         assertEquals(listOf("Introduction", "Display", "Sociability"), titles)
         val display = sections.first { it.title == "Display" }
         assertTrue(display.sentences.size >= 2, display.sentences.map { it.quote }.toString())
@@ -741,6 +793,55 @@ class LiteratureFollowTest {
             "Between Cabinet Culture And the Public Sphere Of Early \"Instruments",
             quotedMeta.title,
         )
+        val coverTrap = """
+            Book title: Establishing the new science: the experience of the
+            early Royal Society
+            Book author(s):
+            A. N. Other
+            Pub. year: 1989
+            Extract title: Between Cabinet Culture and the
+            Early "Instruments
+            Copyright Licensing Agency. Reproduced for the University of Bristol.
+        """.trimIndent()
+        val wrappedBody = """
+            Notes Rec. header
+            Between Cabinet Culture
+            And the Public Sphere
+            Of Early "Instruments
+            The keeper argued that the repository
+            preserved written provenance across
+            the opening decades of careful custody
+            inside the society galleries
+            and later readers could check it.
+        """.trimIndent()
+        val recovered = LiteratureMetadata.extract(
+            pdf = null,
+            bookId = "hunter-cover-trap",
+            storedTitle = "Hunter-Between-Cabinet-1989-pp122-155",
+            sourceFilename = "Hunter-Between-Cabinet-1989-pp122-155.pdf",
+            firstPagesText = listOf(coverTrap, plate, wrappedBody),
+        )
+        assertEquals(
+            "Between Cabinet Culture And the Public Sphere Of Early \"Instruments",
+            recovered.title,
+        )
+        assertFalse(recovered.title == "Early \"Instruments", recovered.title)
+        val noSentenceEnd = """
+            Notes Rec. header
+            Between Cabinet Culture
+            And the Public Sphere
+            Of Early "Instruments
+            ${List(16) { "preserved written provenance across the opening decade" }.joinToString("\n")}
+        """.trimIndent()
+        val fallback = LiteratureMetadata.extract(
+            pdf = null,
+            bookId = "hunter-cover-fallback",
+            storedTitle = "Hunter-Between-Cabinet-1989-pp122-155",
+            sourceFilename = "Hunter-Between-Cabinet-1989-pp122-155.pdf",
+            firstPagesText = listOf(coverTrap, noSentenceEnd),
+        )
+        assertTrue(fallback.title.startsWith("Establishing the new science"), fallback.title)
+        assertFalse("Instruments" in fallback.title, fallback.title)
     }
 
     @Test fun importedChapterPdfShowsTheBodyTitleOnTheFollowPage() {
@@ -949,6 +1050,9 @@ class LiteratureFollowTest {
                 "Book author(s):" to 690f,
                 "A. N. Other" to 670f,
                 "Pub. year: 1989" to 650f,
+                "Extract title: Between Cabinet Culture and the" to 610f,
+                "Early \"Instruments" to 590f,
+                "Copyright Licensing Agency. Reproduced for the University of Bristol." to 540f,
             ),
             listOf(
                 "Woval Socieiy Londen" to 400f,
@@ -958,8 +1062,11 @@ class LiteratureFollowTest {
                 "Between Cabinet Culture" to 700f,
                 "And the Public Sphere" to 676f,
                 "Of Early \"Instruments" to 652f,
-                "The keeper argued that the repository preserved" to 600f,
-                "provenance across decades of careful custody." to 576f,
+                "The keeper argued that the repository" to 600f,
+                "preserved written provenance across" to 576f,
+                "the opening decades of careful custody" to 552f,
+                "inside the society galleries" to 528f,
+                "and later readers could check it." to 504f,
             ),
         )
     }

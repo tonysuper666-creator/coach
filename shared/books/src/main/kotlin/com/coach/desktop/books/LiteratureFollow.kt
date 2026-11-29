@@ -232,19 +232,25 @@ internal object LiteratureSections {
         mapsOntoReader: (FollowSentence) -> Boolean = { true },
         accepts: (FollowSentence) -> Boolean,
     ): FollowSentence? {
-        val prepared = sentences.withIndex().mapNotNull { (index, sentence) ->
+        val ranked = sentences.withIndex().mapNotNull { (index, sentence) ->
             val quote = proseAfterTitleBlock(sentence.quote)
             if (!LiteraturePassages.bodySentence(quote)) return@mapNotNull null
-            val candidate = sentence.copy(quote = quote)
-            Triple(index, candidate, mapsOntoReader(candidate))
-        }
-        val ordered = prepared.sortedWith(
-            compareByDescending<Triple<Int, FollowSentence, Boolean>> { it.third }
-                .thenByDescending { score(it.second.quote) }
-                .thenBy { it.first },
+            index to sentence.copy(quote = quote)
+        }.sortedWith(
+            compareByDescending<Pair<Int, FollowSentence>> { score(it.second.quote) }.thenBy { it.first },
         )
-        for (item in ordered) {
-            if (accepts(item.second)) return item.second
+        // Map in score order and stop at the first sentence the reader page can highlight.
+        // The rest are not checked. Unmapped sentences stay in score order for the fallback.
+        val deferred = ArrayList<FollowSentence>(ranked.size)
+        for ((_, candidate) in ranked) {
+            if (mapsOntoReader(candidate)) {
+                if (accepts(candidate)) return candidate
+            } else {
+                deferred += candidate
+            }
+        }
+        for (candidate in deferred) {
+            if (accepts(candidate)) return candidate
         }
         return null
     }
@@ -646,29 +652,35 @@ internal object LiteratureQuoteMap {
 
     fun normalize(raw: String): String = pieces(raw).joinToString("") { it.ch.toString() }
 
-    fun toPassage(bookId: String, readerPage: BookPage, quote: String): BookPassage? {
-        if (quote.isEmpty()) return null
-        val text = readerPage.text
-        val exactAt = text.indexOf(quote)
-        if (exactAt >= 0) return BookPassage(bookId, readerPage.number, exactAt, exactAt + quote.length, quote)
-        val pagePieces = pieces(text)
-        val quoteNorm = normalize(quote)
-        if (quoteNorm.isEmpty() || pagePieces.isEmpty()) return null
-        val pageNorm = pagePieces.joinToString("") { it.ch.toString() }
-        var from = 0
-        while (from <= pageNorm.length - quoteNorm.length) {
-            val at = pageNorm.indexOf(quoteNorm, from)
-            if (at < 0) return null
-            val start = pagePieces[at].start
-            val end = pagePieces[at + quoteNorm.length - 1].end
-            if (start in 0 until end && end <= text.length) {
-                val slice = text.substring(start, end)
-                if (normalize(slice) == quoteNorm) return BookPassage(bookId, readerPage.number, start, end, slice)
+    /** One page's normalized text, built once and reused for every stop candidate on that page. */
+    internal class PageText(val text: String) {
+        private val pieces: List<Piece> by lazy { pieces(text) }
+        private val norm: String by lazy { pieces.joinToString("") { it.ch.toString() } }
+
+        fun passage(bookId: String, pageNumber: Int, quote: String): BookPassage? {
+            if (quote.isEmpty()) return null
+            val exactAt = text.indexOf(quote)
+            if (exactAt >= 0) return BookPassage(bookId, pageNumber, exactAt, exactAt + quote.length, quote)
+            val quoteNorm = normalize(quote)
+            if (quoteNorm.isEmpty() || pieces.isEmpty()) return null
+            var from = 0
+            while (from <= norm.length - quoteNorm.length) {
+                val at = norm.indexOf(quoteNorm, from)
+                if (at < 0) return null
+                val start = pieces[at].start
+                val end = pieces[at + quoteNorm.length - 1].end
+                if (start in 0 until end && end <= text.length) {
+                    val slice = text.substring(start, end)
+                    if (normalize(slice) == quoteNorm) return BookPassage(bookId, pageNumber, start, end, slice)
+                }
+                from = at + 1
             }
-            from = at + 1
+            return null
         }
-        return null
     }
+
+    fun toPassage(bookId: String, readerPage: BookPage, quote: String): BookPassage? =
+        PageText(readerPage.text).passage(bookId, readerPage.number, quote)
 
     private fun pieces(raw: String): List<Piece> {
         val expanded = ArrayList<Piece>(raw.length)
@@ -809,24 +821,54 @@ internal object LiteratureFollow {
         return FollowPaper(literature.id, literatureDisplayTitle(literature), sections, library.literaturePageNumbers(bookId))
     }
 
-    fun fillStops(library: TextbookLibrary, papers: List<FollowPaper>): List<FollowPaper> =
-        papers.map { paper ->
+    fun fillStops(library: TextbookLibrary, papers: List<FollowPaper>): List<FollowPaper> {
+        val ocrPages = HashMap<Pair<String, Int>, String?>()
+        return papers.map { paper ->
+            val reader = runCatching { library.book(paper.bookId) }.getOrNull()
             paper.copy(sections = paper.sections.map { section ->
-                val stop = runCatching { verifiedStop(library, paper.bookId, section.sentences) }.getOrNull()
+                val stop = runCatching {
+                    verifiedStop(library, paper.bookId, section.sentences, reader, ocrPages)
+                }.getOrNull()
                 section.copy(stop = stop)
             })
         }
-
-    fun verifiedStop(library: TextbookLibrary, bookId: String, sentences: List<FollowSentence>): FollowSentence? {
-        val reader = runCatching { library.book(bookId) }.getOrNull()
-        return LiteratureSections.pickStop(sentences, { sentence ->
-            val page = reader?.page(sentence.pdfPage) ?: return@pickStop false
-            LiteratureQuoteMap.toPassage(bookId, page, sentence.quote) != null
-        }) { sentence -> acceptsOcr(library, bookId, sentence) }
     }
 
-    private fun acceptsOcr(library: TextbookLibrary, bookId: String, sentence: FollowSentence): Boolean {
-        val page = runCatching { library.ocrPdfPageForGuide(bookId, sentence.pdfPage) }.getOrNull()
+    fun verifiedStop(
+        library: TextbookLibrary,
+        bookId: String,
+        sentences: List<FollowSentence>,
+        reader: Textbook? = runCatching { library.book(bookId) }.getOrNull(),
+        ocrPages: MutableMap<Pair<String, Int>, String?> = HashMap(),
+    ): FollowSentence? {
+        val pages = HashMap<Int, LiteratureQuoteMap.PageText?>()
+        fun maps(sentence: FollowSentence): Boolean {
+            val page = pages.getOrPut(sentence.pdfPage) {
+                reader?.page(sentence.pdfPage)?.let { LiteratureQuoteMap.PageText(it.text) }
+            } ?: return false
+            return page.passage(bookId, sentence.pdfPage, sentence.quote) != null
+        }
+        // A sentence the reader page already contains can be highlighted, so it does not need
+        // another full-page OCR. OCR stays only for the fallback, and each page is rendered once.
+        return LiteratureSections.pickStop(sentences, ::maps) { sentence ->
+            if (maps(sentence)) true else acceptsOcr(library, bookId, sentence, ocrPages)
+        }
+    }
+
+    private fun acceptsOcr(
+        library: TextbookLibrary,
+        bookId: String,
+        sentence: FollowSentence,
+        ocrPages: MutableMap<Pair<String, Int>, String?>,
+    ): Boolean {
+        val key = bookId to sentence.pdfPage
+        val page = if (key in ocrPages) {
+            ocrPages[key]
+        } else {
+            val text = runCatching { library.ocrPdfPageForGuide(bookId, sentence.pdfPage) }.getOrNull()
+            ocrPages[key] = text
+            text
+        }
         if (page != null &&
             LiteratureTextNorm.bestContiguousSimilarity(sentence.quote, page) >= LiteratureTextNorm.OCR_SIMILARITY_THRESHOLD
         ) {

@@ -192,6 +192,10 @@ internal object LiteratureMetadata {
     private val jstorAuthor = Regex("""(?im)^(?:Book\s+|Chapter\s+|Article\s+)?Author(?:\(s\))?\s*[:：]\s*(.+)$""")
     private val multilineAuthorLabel = Regex("""(?im)^(?:Book\s+|Chapter\s+|Article\s+)?Author(?:\(s\))?\s*[:：]\s*$""")
     private val titledLabel = Regex("""(?i)^(chapter\s+title|article\s+title|book\s+title|title)\s*[:：]\s*(.*)$""")
+    /** Coursepack cover fields. Their wrapped leftovers are not the chapter printed in the body. */
+    private val coverFieldLabel = Regex(
+        """(?im)^(?:book\s+title|chapter\s+title|article\s+title|extract\s+title)\s*[:：]""",
+    )
     private val fieldStop = Regex(
         """(?i)^(?:(?:book|chapter|article)\s+)?author(?:\(s\))?\s*[:：]|^(?:editor(?:\(s\))?|pub\.?\s*year|publication\s+date|published(?:\s+in\s+print)?|source|date|year|isbn|issn|doi)\s*[:：]""",
     )
@@ -568,6 +572,7 @@ internal object LiteratureMetadata {
     private fun inBodyChapterTitle(pages: List<String>, bookTitle: String): String? {
         val bookKey = titleKey(bookTitle)
         pages.forEachIndexed { pageIndex, page ->
+            if (courseCoverOrCopyrightPage(page)) return@forEachIndexed
             val lines = page.lines().map(String::trim).filter(String::isNotEmpty).take(24)
             val start = if (pageIndex == 0) {
                 val lastLabel = lines.indexOfLast { titledLabel.matches(it) || fieldStop.matches(it) }
@@ -589,6 +594,7 @@ internal object LiteratureMetadata {
     private fun wrappedChapterTitle(pages: List<String>, bookKey: String): String? {
         val repeated = repeatedOpeningLines(pages)
         pages.forEachIndexed { pageIndex, page ->
+            if (courseCoverOrCopyrightPage(page)) return@forEachIndexed
             val lines = page.lines().map(String::trim).filter(String::isNotEmpty).take(24)
             val start = if (pageIndex == 0) {
                 val lastLabel = lines.indexOfLast { titledLabel.matches(it) || fieldStop.matches(it) }
@@ -653,15 +659,17 @@ internal object LiteratureMetadata {
             }
         }
         val after = lines.getOrNull(nextIndex).orEmpty()
-        if (!opensChapter(after)) return null
+        // A rights line that names a university is the cover notice, not the author's affiliation.
+        if (rightsNoticeLine(after) || !opensChapter(after)) return null
         // The author sits directly above an affiliation. The chapter title sits above the author.
         if (personNameLine.matches(title) && (chapterAffiliation.containsMatchIn(after) || after.equals("abstract", true) || after.equals("summary", true))) {
             return null
         }
         val look = lines.subList(nextIndex, minOf(lines.size, nextIndex + 6))
         val confirmed = look.any { line ->
+            if (rightsNoticeLine(line)) return@any false
             chapterAffiliation.containsMatchIn(line) || line.equals("abstract", true) || line.equals("summary", true) ||
-                (line.length >= 40 && line.last() in ".!?。")
+                (line.length >= 40 && endsWithSentence(line))
         }
         if (!confirmed) return null
         val key = titleKey(title)
@@ -690,16 +698,18 @@ internal object LiteratureMetadata {
 
     /**
      * Body after a wrapped chapter title may break before the period.
-     * Join a few following lines. A short finished line is not this sentence.
+     * Join the following lines until the sentence actually ends, then require the period.
+     * A short finished line, or a rights notice, is not this sentence.
      */
     private fun followedByBodySentence(lines: List<String>, index: Int): Boolean {
-        if (index >= lines.size || opensChapter(lines[index])) return false
+        if (index >= lines.size || opensChapter(lines[index]) || rightsNoticeLine(lines[index])) return false
         val buf = StringBuilder()
         var cursor = index
         var parts = 0
-        while (cursor < lines.size && parts < 4) {
+        while (cursor < lines.size && parts < 16) {
             val line = lines[cursor]
-            if (parts > 0 && opensChapter(line)) return false
+            if (rightsNoticeLine(line)) return false
+            if (parts > 0 && (opensChapter(line) || chapterLine(line))) return false
             if (buf.isNotEmpty()) buf.append(' ')
             buf.append(line)
             parts++
@@ -710,6 +720,19 @@ internal object LiteratureMetadata {
         }
         return false
     }
+
+    /** Coursepack covers and copyright sheets are not the chapter page. */
+    private fun courseCoverOrCopyrightPage(page: String): Boolean {
+        if (coverFieldLabel.containsMatchIn(page)) return true
+        if (nonTitleLine.findAll(page).count() < 2) return false
+        val prose = page.lineSequence().count { raw ->
+            val line = raw.trim()
+            line.length >= 40 && endsWithSentence(line) && !rightsNoticeLine(line)
+        }
+        return prose < 2
+    }
+
+    private fun rightsNoticeLine(line: String): Boolean = nonTitleLine.containsMatchIn(line)
 
     private fun endsWithSentence(text: String): Boolean {
         var end = text.length

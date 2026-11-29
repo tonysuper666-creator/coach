@@ -1377,15 +1377,16 @@ class StanceExplanationTest {
             assertEquals(2, h.stub.requests, "带 stance 且有本书句时应执行一次生成加一次复核")
             val layers = reply.getValue("layers").jsonArray
             val sents = layers.single().jsonObject.getValue("sentences").jsonArray
-            assertEquals(1, sents.size, "施受颠倒句与 need=none 部分句必须丢弃，一致句保留（TON-2020 收口规则）")
+            assertEquals(2, sents.size, "施受颠倒句必须丢弃，一致句与部分句保留")
             assertEquals("青石不被风雨改变，依然立在山谷中。", sents[0].jsonObject.str("text"))
+            assertEquals("因为山泉清澈，所以溪水甘甜。", sents[1].jsonObject.str("text"))
             val gate = reply.getValue("gate").jsonObject
-            assertEquals(2, gate.getValue("droppedSentences").jsonPrimitive.int)
-            assertEquals(0, gate.getValue("partialSentences").jsonPrimitive.int)
+            assertEquals(1, gate.getValue("droppedSentences").jsonPrimitive.int)
+            assertEquals(1, gate.getValue("partialSentences").jsonPrimitive.int)
             assertEquals(
                 listOf(
                     "COACH stance.verify stance=knowledge verdict=CONTRADICT anchors=S1",
-                    "COACH stance.verify stance=knowledge verdict=PARTIAL_NONE_DROP anchors=S2",
+                    "COACH stance.verify stance=knowledge verdict=PARTIAL anchors=S2",
                 ),
                 h.verifyLogs,
             )
@@ -1539,8 +1540,8 @@ class StanceExplanationTest {
     }
 
     /**
-     * TON-2016 / TON-2020 收口规则（合成文本）：复核说「部分」且补不了引（含 `need=next` 到底和 `need=none`）的句子直接丢掉，
-     * 同题一致句子照留；整题丢空时落到现有兜底句。
+     * TON-2016 收口规则（合成文本）：复核说「部分」且要补后句、服务端补不了引（已到原文末尾）的句子直接丢掉，
+     * 同题其他句子照留；「部分」且 `need=none` 的照旧保留并计作「部分」，不在丢弃之列（TON-2020 裁定维持）。
      */
     @Test
     fun stanceSemanticVerifyDropsUnexpandableNeedButKeepsOtherSentences() = runBlocking {
@@ -1570,23 +1571,23 @@ class StanceExplanationTest {
             )
             assertEquals(2, h.stub.requests, "丢句不得增加额外模型调用")
             val sents = reply.getValue("layers").jsonArray.single().jsonObject.getValue("sentences").jsonArray
-            assertEquals(1, sents.size, "一致句照留，need=none 与补不了引的部分句均丢掉")
+            assertEquals(2, sents.size, "只丢补不了引的那一句，同题其他句子照留")
             assertEquals(first, sents[0].jsonObject.getValue("citations").jsonArray.single().jsonObject.str("quote"))
-            assertFalse(second in reply.getValue("layers").toString(), "need=none 部分句按 TON-2020 收口规则丢掉")
+            assertEquals(second, sents[1].jsonObject.getValue("citations").jsonArray.single().jsonObject.str("quote"))
             assertFalse(last in reply.getValue("layers").toString(), "丢掉的句子不得留在回答里")
             assertEquals(JsonNull, reply.getValue("noBookNotice"), "还有「本书」句时不出兜底句")
             val gate = reply.getValue("gate").jsonObject
-            assertEquals(2, gate.getValue("droppedSentences").jsonPrimitive.int)
-            assertEquals(0, gate.getValue("partialSentences").jsonPrimitive.int)
+            assertEquals(1, gate.getValue("droppedSentences").jsonPrimitive.int)
+            assertEquals(1, gate.getValue("partialSentences").jsonPrimitive.int, "need=none 的「部分」照旧保留")
             assertEquals(
                 listOf(
-                    "COACH stance.verify stance=life verdict=PARTIAL_NONE_DROP anchors=S1",
+                    "COACH stance.verify stance=life verdict=PARTIAL anchors=S1",
                     "COACH stance.verify stance=life verdict=PARTIAL_UNEXPANDED_NEXT_DROP anchors=S1",
                 ),
                 h.verifyLogs,
             )
         }
-        // 整题只有一条「部分 + need=none」时，丢空后落到现有兜底句
+        // TON-2020 裁定（预发 O4-B 回归）：整题只有一条「部分 + need=none」时照旧保留，不得丢空落到兜底句
         Harness(enableSemanticVerify = true).use { h ->
             val gen = """
                 {"paragraphs":[{"layer":"book","sentences":[
@@ -1605,12 +1606,14 @@ class StanceExplanationTest {
                 scope = VisibleScope.learner(),
             )
             assertEquals(2, h.stub.requests, "丢句不得增加额外模型调用")
-            assertTrue(reply.getValue("layers").jsonArray.none { it.jsonObject.str("layer") == "book" })
-            assertEquals(BookStanceCopy.noBookFallback(emptySet()), reply.str("noBookNotice"), "整题丢空必须落到现有兜底句")
+            val kept = reply.getValue("layers").jsonArray.single { it.jsonObject.str("layer") == "book" }
+                .jsonObject.getValue("sentences").jsonArray
+            assertEquals(listOf("兄长很快同意了，学徒省下了一半费用。"), kept.map { it.jsonObject.str("text") })
+            assertEquals(JsonNull, reply.getValue("noBookNotice"), "还有「本书」句时不出兜底句")
             val gate = reply.getValue("gate").jsonObject
-            assertEquals(1, gate.getValue("droppedSentences").jsonPrimitive.int)
-            assertEquals(0, gate.getValue("partialSentences").jsonPrimitive.int)
-            assertEquals(listOf("COACH stance.verify stance=life verdict=PARTIAL_NONE_DROP anchors=S1"), h.verifyLogs)
+            assertEquals(0, gate.getValue("droppedSentences").jsonPrimitive.int)
+            assertEquals(1, gate.getValue("partialSentences").jsonPrimitive.int)
+            assertEquals(listOf("COACH stance.verify stance=life verdict=PARTIAL anchors=S1"), h.verifyLogs)
         }
     }
 

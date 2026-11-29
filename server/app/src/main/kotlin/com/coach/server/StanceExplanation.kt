@@ -1986,8 +1986,8 @@ internal fun parseStanceSemanticVerdicts(
  * - 「部分」且 `need=prev/next`：若相邻整句/续文在本次发送块与阅读进度之内，自动补入 `citations` 一起高亮并计作「一致」；
  *   补不了时：`dropUnexpandableNeed=true`（选段提问与讲解的生产路径，TON-2016 收口规则）直接丢句、计入 `droppedSentences`，
  *   日志记 `PARTIAL_UNEXPANDED_<NEED>_DROP`；否则照旧算「部分」（并计入 `partialSentences`、写原因码与 anchor 日志）；
- * - 「部分」且 `need=none`：`dropPartialNone=true`（TON-2020 收口规则）直接丢句、计入 `droppedSentences`，
- *   日志记 `PARTIAL_NONE_DROP`；否则保留该句，计入 `partialSentences` 并写服务端日志；
+ * - 「部分」且 `need=none`：保留该句，计入 `partialSentences` 并写服务端日志（TON-2020 裁定：不丢句，
+ *   丢掉会让说话人或注家只靠结构交代的回答丢空或缺注）；
  * - 丢到整题无「本书」句时落到现有兜底句 `noBookNotice`；
  * - 「一致」或缺失条目：保留原句。
  */
@@ -1999,7 +1999,6 @@ internal fun applyStanceSemanticVerdicts(
     effectiveReadThroughPage: Int? = null,
     strictSinglePageOnly: Boolean = false,
     dropUnexpandableNeed: Boolean = false,
-    dropPartialNone: Boolean = false,
     onVerifyLog: (String) -> Unit = STANCE_DROP_LOG::info,
 ): CheckedStanceResult {
     val knownAnchors = pack.byAnchor.keys
@@ -2062,16 +2061,6 @@ internal fun applyStanceSemanticVerdicts(
                             formatStanceVerifyLog(
                                 result.stance,
                                 "PARTIAL_UNEXPANDED_${entry.need.name}_DROP",
-                                sent.anchors,
-                                knownAnchors,
-                            ),
-                        )
-                        dropped++
-                    } else if (dropPartialNone && entry.need == StanceAdjacentNeed.NONE) {
-                        onVerifyLog(
-                            formatStanceVerifyLog(
-                                result.stance,
-                                "PARTIAL_NONE_DROP",
                                 sent.anchors,
                                 knownAnchors,
                             ),

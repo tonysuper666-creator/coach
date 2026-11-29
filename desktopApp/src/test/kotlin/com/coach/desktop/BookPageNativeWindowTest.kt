@@ -7,7 +7,6 @@ import androidx.compose.ui.awt.ComposeDialog
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.AnnotatedString
-import com.coach.client.PairedCredentials
 import com.coach.desktop.books.*
 import kotlinx.coroutines.runBlocking
 import org.apache.pdfbox.pdmodel.PDDocument
@@ -20,12 +19,10 @@ import com.sun.jna.Pointer
 import com.sun.jna.win32.StdCallLibrary
 import java.awt.AWTEvent
 import java.awt.GraphicsEnvironment
-import java.awt.Point
 import java.awt.Robot
 import java.awt.Toolkit
 import java.awt.Window
 import java.awt.event.AWTEventListener
-import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 import java.nio.file.Files
 import java.nio.file.Path
@@ -78,18 +75,7 @@ class BookPageNativeWindowTest {
                 assertTrue(model.display.contains("existing experience"), "PDF English hard line must join: ${source.replace("\n", "<LF>")}")
             }
             // #570（TON-1784）起问一段走伴读侧栏，请求经 BookExplainer 发出；这里替身只记下被选中的那一段。
-            var requested: SourceBlock? = null
-            val explainer = object : BookExplainer(library = controller.library) {
-                override suspend fun load() {
-                    loaded = true
-                    identity = DesktopIdentity(serverUrl = "http://127.0.0.1:1", credentials = PairedCredentials("desktop", "tok", "owner"))
-                }
-                override suspend fun explainSelection(kind: String, chosen: SourceBlock, context: ExplainSectionContext?,
-                    question: String?, history: List<FollowUpTurn>, requestId: String): ExplainResult {
-                    requested = chosen
-                    return ExplainResult.Done(Explanation("隔离验收回复，用于检查出处。【S1】", listOf(Citation("S1", chosen.id, chosen.page)), 10L))
-                }
-            }
+            val explainer = NativePassageExplainer(controller.library)
             // 本条验键盘逐页翻和重排锚点，不验导读。自动导读开着、讲解可用时，沉浸正文外侧会留难点小标栏（TON-1853），
             // 正文变窄、这本自造书一页就排不进一屏，「一页一屏」的前提不成立；这里关掉自动导读。
             ReadingSettings(controller.library.directory).chooseAutoGuide(false)
@@ -125,9 +111,7 @@ class BookPageNativeWindowTest {
                     waitFor("reflow text") { node(window, "reader-text") != null }
                     shot(window, dark, "pdf-text")
                     val robot = Robot().apply { autoDelay = 50 }
-                    // A semantics click does not activate the OS window. Take keyboard foreground
-                    // with a real click, then focus the reader rather than the view toggle.
-                    focusReader(window, robot)
+                    focusReader(window)
                     val seen = mutableSetOf<String>()
                     fun text() = edt { node(window, "reader-text")!!.config[SemanticsProperties.Text].single().text }
                     seen += text()
@@ -142,7 +126,7 @@ class BookPageNativeWindowTest {
                     shot(window, dark, "keyboard-page-11")
                     // #570（TON-1784）起「问这段」在伴读侧栏：开侧栏 → 提问 → 选本页段落 → 在侧栏输入框发问；
                     // 原来的出处弹窗已删，出处是回复里的引用，点它回到原文。
-                    requested = null
+                    explainer.requested = null
                     click(window, "immersive-companion-toggle")
                     click(window, "companion-tab-ask")
                     // TON-1848 起这本书上一次的问答存进 SQLite，再开提问页会接着显示：上一轮问过的那段还挂在引文里，
@@ -157,8 +141,9 @@ class BookPageNativeWindowTest {
                     waitFor("companion question input") { node(window, "inline-followup-input") != null }
                     edt { assertTrue(node(window, "inline-followup-input")!!.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("解释这段话。"))) }
                     click(window, "inline-followup-send")
-                    waitFor("companion reply with its citation") { requested != null && node(window, "explain-citation") != null }
-                    val passage = assertNotNull(requested)
+                    waitFor("selected passage reaches companion") { explainer.requested != null }
+                    waitFor("companion reply with its citation") { node(window, "explain-citation") != null }
+                    val passage = assertNotNull(explainer.requested)
                     assertEquals(beforeResize, passage.page)
                     assertEquals(originals.getValue(beforeResize).substring(passage.start, passage.end), passage.text)
                     shot(window, dark, "exact-source")
@@ -177,7 +162,7 @@ class BookPageNativeWindowTest {
                     println("NATIVE_PAGINATION theme=${if (dark) "dark" else "light"} keyboardTurns=10 sourceExact=true viewRoundTrip=true; checking spread resize next")
                     // Leave a following chapter available, so two sheets means two
                     // actual bodies rather than an empty final right-hand sheet.
-                    focusReader(window, robot)
+                    focusReader(window)
                     val lastText = text()
                     pressReaderKey(window, robot, KeyEvent.VK_PAGE_UP, keysHere)
                     waitFor("chapter before final page") { controller.state.value.page == beforeResize - 1 && text() != lastText }
@@ -267,24 +252,17 @@ class BookPageNativeWindowTest {
     private fun frontWindow(window: Window): Window = edt {
         window.ownedWindows.filterIsInstance<ComposeDialog>().lastOrNull { it.isVisible }?.let(::frontWindow) ?: window
     }
-    private fun focusReader(window: ComposeWindow, robot: Robot) {
+    private fun focusReader(window: ComposeWindow) {
         foreground {
             activate(window)
-            val target = edt {
-                val bounds = node(window, "reader-page")!!.boundsInRoot
-                val origin = window.contentPane.locationOnScreen
-                val scale = window.graphicsConfiguration.defaultTransform
-                Point(origin.x + (bounds.center.x / scale.scaleX).toInt(),
-                    origin.y + ((bounds.bottom - 30) / scale.scaleY).toInt())
+            edt { window.requestFocus() }
+            waitFor("OS keyboard foreground") {
+                NativeWindowForeground.isForeground(window) && edt { window.isFocused }
             }
-            robot.mouseMove(target.x, target.y)
-            robot.mousePress(InputEvent.BUTTON1_DOWN_MASK); robot.mouseRelease(InputEvent.BUTTON1_DOWN_MASK)
-            robot.waitForIdle()
             edt { assertTrue(node(window, "reader-page")!!.config[SemanticsActions.RequestFocus].action!!.invoke()) }
-            assertTrue(window.isFocused, diagnostics())
-        }
-        waitFor("Compose reader keyboard focus") {
-            node(window, "reader-page")!!.config.getOrNull(SemanticsProperties.Focused) == true
+            waitFor("Compose reader keyboard focus") {
+                edt { window.isFocused && node(window, "reader-page")!!.config.getOrNull(SemanticsProperties.Focused) == true }
+            }
         }
     }
     private fun pressReaderKey(window: ComposeWindow, robot: Robot, key: Int, keysHere: AtomicInteger) {

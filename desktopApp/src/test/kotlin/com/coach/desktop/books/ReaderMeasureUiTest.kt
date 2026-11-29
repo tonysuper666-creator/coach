@@ -38,9 +38,9 @@ internal fun ComposeUiTest.chooseReadingSize(size: ReadingSize) {
     val option = onNodeWithTag("reading-size-${size.name}")
     option.performClick()
     option.assertIsSelected()
-    onNodeWithTag("v7-type-menu").performMouseInput { click() }
-    onNodeWithTag("reading-settings-panel").assertDoesNotExist()
+    // Dismissing the parent menu closes its settings popup at every window size.
     closeReaderOverflow()
+    onNodeWithTag("reading-settings-panel").assertDoesNotExist()
 }
 
 /**
@@ -85,23 +85,30 @@ class ReaderMeasureUiTest {
     private fun ComposeUiTest.assertColumn(scale: Float, label: String, density: Float): Boolean {
         val sheets = onAllNodes(SemanticsMatcher("numbered reader sheet") {
             it.config.getOrNull(SemanticsProperties.TestTag).orEmpty().matches(Regex("book-sheet-[0-9]+"))
-        }).fetchSemanticsNodes().map { it.boundsInRoot }.sortedBy { it.left }
+        }).fetchSemanticsNodes().sortedBy { it.positionInRoot.x }
         val viewport = onNodeWithTag("book-page-layout").fetchSemanticsNode().boundsInRoot
-        // The final spread can contain fewer text sheets than the viewport reserves.
         val columns = bookImmersiveColumns(viewport.width / density, CoachV7.Size.body.value * scale * 38f, BookPageMode.Auto, 1)
         assertTrue(sheets.size in 1..columns)
-        val expectedWidth = if (columns == 1) minOf(viewport.width, 720f * density) else viewport.width / columns
-        for (sheet in sheets) assertEquals(expectedWidth, sheet.width, 2f, "$label: immersive column width")
+        for (sheet in sheets) assertEquals(viewport.width / columns, sheet.boundsInRoot.width, 2f, "$label: immersive column width")
         visible().forEach { text ->
-            val sheet = sheets.single { text.positionInRoot.x >= it.left && text.positionInRoot.x < it.right }
-            // TON-1854（#639）：沉浸式左右边距收到 min(4dp, 栏宽 0.8%)；TON-1671：行宽再封顶 720dp，多出来的给页边。
-            val inset = minOf(4f * density, sheet.width * .008f)
-            if (sheet.width - 2f * inset <= 720f * density) {
-                assertEquals(sheet.width - 2f * inset, text.size.width.toFloat(), 2f, "$label: full text column")
-                assertEquals(sheet.left + inset, text.positionInRoot.x, 2f, "$label: text inset")
-            } else {
-                assertTrue(text.size.width <= 720f * density + 2f, "$label: line capped at 720dp, was ${text.size.width / density}dp")
+            val sheet = sheets.single { text.positionInRoot.x in it.boundsInRoot.left..<it.boundsInRoot.right }
+            val bounds = sheet.boundsInRoot
+            // Windows fits whole lines to the viewport. Compare widths and margins in screen pixels.
+            val zoom = bounds.width / sheet.size.width
+            val outer = minOf(4f * density * zoom, bounds.width * .008f)
+            val spine = if (columns > 1 && BookReadMode.Paged.isWindowsPaged()) minOf(2f * density * zoom, outer) else outer
+            val available = bounds.width - outer - spine
+            val width = minOf(available, 720f * density)
+            val rightHand = columns > 1 && sheet == sheets.last() && sheets.size == columns
+            val excess = available - width
+            val left = when {
+                columns == 1 -> outer + excess / 2
+                rightHand -> spine + excess / 3
+                else -> outer + excess * 2 / 3
             }
+            val origin = text.positionInRoot
+            assertEquals(width, text.boundsInRoot.width, 2f, "$label: full text column capped at 720dp")
+            assertEquals(bounds.left + left, origin.x, 2f, "$label: text inset")
             val layouts = mutableListOf<TextLayoutResult>()
             text.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
             val laid = layouts.single()
@@ -109,8 +116,8 @@ class ReaderMeasureUiTest {
             assertFalse(laid.hasVisualOverflow, "$label: no clipped text")
             assertEquals(laid.layoutInput.text.length, laid.getLineEnd(laid.lineCount - 1))
             // TON-1854：沉浸式上边距 8dp（章首页 2dp，省下的高度补给正文），正文区高 = 栏高 - 8dp，底部不再留 4dp。
-            assertTrue(text.positionInRoot.y >= sheet.top + 2f * density - 1f)
-            assertTrue(text.positionInRoot.y + laid.getLineBottom(laid.lineCount - 1) <= sheet.bottom + 2f,
+            assertTrue(text.positionInRoot.y >= bounds.top + 2f * density - 1f)
+            assertTrue(text.positionInRoot.y + laid.getLineBottom(laid.lineCount - 1) * zoom <= bounds.bottom + 2f,
                 "$label: last line fully above footer")
         }
         return columns == 1 && viewport.width < 720f * density
@@ -120,6 +127,8 @@ class ReaderMeasureUiTest {
         for (window in windows) {
             val root = Files.createTempDirectory("reader-measure-${window.name}-")
             val library = TextbookLibrary(root.resolve("library"))
+            // The paging buttons stay visible and reserve the same height throughout each traversal.
+            BookHudPreferenceStore(library.directory).setPinned(true)
             val imported = library.importBook(longParagraphBook(root))
             // 导入时按固定文字块分页：一整段长文切成多页，页码与栏宽无关。
             assertEquals(listOf(1, 2, 3), imported.pages.map { it.number }, "合成长段落切成三页")

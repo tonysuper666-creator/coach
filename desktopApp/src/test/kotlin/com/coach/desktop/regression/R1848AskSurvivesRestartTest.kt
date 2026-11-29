@@ -1,6 +1,8 @@
 package com.coach.desktop.regression
 
 import com.coach.desktop.books.Explanation
+import com.coach.desktop.books.beginBookQuestion
+import com.coach.desktop.books.finishBookQuestion
 import com.coach.desktop.books.TextbookLibrary
 import java.nio.file.Files
 import kotlin.test.Test
@@ -24,28 +26,10 @@ class R1848AskSurvivesRestartTest {
             )
             val block = book.sourceBlocks().first { it.text.contains("sentence under discussion") }
             val answer = "ANSWER_TOKEN_1848"
-            val save = library.javaClass.methods.firstOrNull { it.name == "saveAskTurn" && it.parameterCount == 9 }
-            save?.invoke(
-                library,
-                book.id,
-                "thread-1848",
-                block,
-                "Chapter 1",
-                "ask",
-                "讲讲",
-                "why this sentence",
-                Explanation(answer, emptyList(), 12L),
-                listOf(block),
-            )
+            val attempt = library.beginBookQuestion(book.id, "thread-1848", block, "Chapter 1", "why this sentence", listOf(block))
+            library.finishBookQuestion(attempt, Explanation(answer, emptyList(), 12L))
             val reopened = TextbookLibrary(directory)
-            val load = reopened.javaClass.methods.firstOrNull { it.name == "loadLatestAskThread" && it.parameterCount == 1 }
-            val thread = load?.invoke(reopened, book.id)
-            val restored = thread?.let { value ->
-                val turns = value.javaClass.getMethod("getTurns").invoke(value) as List<*>
-                val entry = turns.last()
-                val explanation = entry!!.javaClass.getMethod("getExplanation").invoke(entry)
-                explanation.javaClass.getMethod("getText").invoke(explanation) as String
-            }
+            val restored = reopened.loadLatestAskThread(book.id)?.turns?.single()?.explanation?.text
             assertEquals(answer, restored)
         } finally {
             root.toFile().deleteRecursively()

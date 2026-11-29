@@ -923,11 +923,11 @@ internal object CollectionQaRetriever {
         }
 
         // 2. FTS5 + BM25 + concept coverage + heading/definitional reranking across allowed materials
-        val effectiveBooklistFilter = allStancesDetermined || collectionRow.kind == CollectionKind.BOOKLIST
+        val searchKind = if (allStancesDetermined) CollectionKind.BOOKLIST else collectionRow.kind
         val candidates = scoreAllowedPages(
             db = db,
             materials = materials,
-            collectionKind = if (effectiveBooklistFilter) CollectionKind.BOOKLIST else collectionRow.kind,
+            collectionKind = searchKind,
             allowedPagesByBook = allowedPagesByBook,
             queryProfile = queryProfile,
             currentBookId = currentBookId,
@@ -1074,10 +1074,10 @@ internal object CollectionQaRetriever {
         }
 
         val needsExpansion = chosenList.isEmpty() &&
-            !allStancesDetermined &&
+            (!allStancesDetermined || materials.all { determinedByBookId.getValue(it.bookId).guards.isEmpty() }) &&
             extraEnglishTerms.isEmpty() &&
             queryProfile.chineseTerms.isNotEmpty() &&
-            hasNonChineseAllowedMaterial(db, materials, allowedPagesByBook, collectionRow.kind)
+            hasNonChineseAllowedMaterial(db, materials, allowedPagesByBook, searchKind)
 
         return RetrievalBundle(
             collection = collectionRow,

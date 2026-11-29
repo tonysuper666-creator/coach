@@ -263,7 +263,7 @@ class CollectionQaRetrievalRankingTest {
                 collectionId = CollectionQaVirtualCollections.READ_LIBRARY_ID,
                 question = "如何从选任大臣判断君主",
                 remoteAsk = { payload ->
-                    replyFromFirstBlock(
+                    stanceReplyForBlock(
                         payload, princeBook, "choice of servants is of no little importance to a prince",
                         "君主选任仆从与大臣的眼光，直接反映其本人是否明智。",
                     )
@@ -274,19 +274,6 @@ class CollectionQaRetrievalRankingTest {
         } finally {
             root.toFile().deleteRecursively()
         }
-    }
-
-    private fun replyFromFirstBlock(payload: JsonObject, book: Textbook, quote: String, claim: String): CourseServerCallResult {
-        val block = payload.getValue("blocks").jsonArray.first().jsonObject
-        val page = block.getValue("page").jsonPrimitive.int
-        val bookId = block.getValue("bookId").jsonPrimitive.content
-        val start = requireNotNull(book.page(page)).text.indexOf(quote).coerceAtLeast(0)
-        val cite = StanceCitation("$bookId:p$page", page, start, start + quote.length, quote, bookId, book.title)
-        val stance = book.automaticStance.defaultStance
-        val label = if (stance == BookStance.CLASSIC) BookStanceCopy.BOOK_CLASSIC_MAIN else BookStanceCopy.BOOK_DEFAULT
-        val layer = StanceLayer.Book(label, listOf(StanceBookSentence(claim, listOf(cite))), bookId, book.title)
-        val answer = StanceAnswer(stance, listOf(layer), isMixedStance = payload["stance"]?.jsonPrimitive?.content == "mixed")
-        return CourseServerCallResult(StanceAnswerCodec.encodeStanceAnswer(answer), null)
     }
 
     private suspend fun assertCitationHighlightsSentence(
@@ -302,7 +289,7 @@ class CollectionQaRetrievalRankingTest {
             collectionId = collectionId,
             question = question,
             currentBookId = book.id,
-            remoteAsk = { payload -> replyFromFirstBlock(payload, book, quoteAnchor, "Verified claim.") },
+            remoteAsk = { payload -> stanceReplyForBlock(payload, book, quoteAnchor, "Verified claim.") },
         ).getOrThrow()
         assertEquals(1, turn.sentences.size, "Expected 1 verified sentence for '$question'")
         val cite = turn.sentences.first().citation
@@ -489,7 +476,8 @@ class CollectionQaRetrievalRankingTest {
     fun unreadNovelEndingStaysHiddenWhenAnotherBookIsUnclassified() {
         val root = Files.createTempDirectory("coach-ton2013-fiction-mixed-")
         try {
-            val lib = TextbookLibrary(root.resolve("lib"), todayCardEnabled = false)
+            val directory = root.resolve("lib")
+            val lib = TextbookLibrary(directory, todayCardEnabled = false, stanceSourceOverride = ForcedFileBookStanceSource(directory))
             val novelPages = (1..60).map { page ->
                 if (page == 60) "# Epilogue\nThe obsidian coronation reveals the secret identity of the heir."
                 else "# Part $page\nThe townspeople gather to watch the afternoon parade."
@@ -578,4 +566,25 @@ class CollectionQaRetrievalRankingTest {
             root.toFile().deleteRecursively()
         }
     }
+}
+
+internal fun stanceReplyForBlock(
+    payload: JsonObject,
+    book: Textbook,
+    quote: String,
+    claim: String,
+    block: JsonObject = payload.getValue("blocks").jsonArray.first().jsonObject,
+): CourseServerCallResult {
+    val page = block.getValue("page").jsonPrimitive.int
+    val bookId = block.getValue("bookId").jsonPrimitive.content
+    require(bookId == book.id)
+    val raw = requireNotNull(book.page(page)).text
+    val anchor = SentenceCitationGate.verifyOrSnapAnchor(quote, raw)
+    require(anchor.verified)
+    val cite = StanceCitation("$bookId:p$page", page, anchor.startUtf16, anchor.endUtf16, anchor.canonicalAnchor, bookId, book.title)
+    val stance = book.automaticStance.defaultStance
+    val label = if (stance == BookStance.CLASSIC) BookStanceCopy.BOOK_CLASSIC_MAIN else BookStanceCopy.BOOK_DEFAULT
+    val layer = StanceLayer.Book(label, listOf(StanceBookSentence(claim, listOf(cite))), bookId, book.title)
+    val answer = StanceAnswer(stance, listOf(layer), isMixedStance = payload["stance"]?.jsonPrimitive?.content == "mixed")
+    return CourseServerCallResult(StanceAnswerCodec.encodeStanceAnswer(answer), null)
 }

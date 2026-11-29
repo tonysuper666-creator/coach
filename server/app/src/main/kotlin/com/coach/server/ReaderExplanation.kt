@@ -28,7 +28,10 @@ class ReaderExplanation internal constructor(private val actor: LedgerActor, pri
     private val timeouts: ReaderTimeouts = ReaderTimeouts.environment(),
     private val readSources: (SourcePack, (Process?) -> Unit) -> SourcePack = SourceReadSandbox()::read,
     private val model: String = ReaderModel.environment(),
-    private val tokenLedger: BookTokenLedger? = null) {
+    private val tokenLedger: BookTokenLedger? = null,
+    internal val enableStanceSemanticVerify: Boolean = true,
+    private val stanceSemanticVerifyTimeoutMs: Long = 15_000L,
+    private val onStanceVerifyLog: (String) -> Unit = { msg -> org.slf4j.LoggerFactory.getLogger("coach.reader").info(msg) }) {
     private class Request(@Volatile var timing: ReaderTiming) {
         val cancelled = AtomicBoolean()
         fun cancel() { cancelled.set(true); timing.stop() }
@@ -359,9 +362,10 @@ class ReaderExplanation internal constructor(private val actor: LedgerActor, pri
                         )
                     }
                     if (stanceSpec != null) {
+                        val activePack = checkNotNull(stancePack)
                         val checkedStance = checkedStancePayload(
                             payload = result.text,
-                            pack = checkNotNull(stancePack),
+                            pack = activePack,
                             stance = stanceSpec.stance,
                             guards = stanceSpec.guards,
                             effectiveReadThroughPage = fictionWindow.effectiveReadThroughPage,
@@ -377,7 +381,21 @@ class ReaderExplanation internal constructor(private val actor: LedgerActor, pri
                         ) {
                             throw ReaderFormat(result.call.servedBy, ReaderFormatReason.ANSWER_CITATION)
                         }
-                        val response = checkedStance.toResponseJson((System.nanoTime() - started) / 1_000_000)
+                        val verifiedStance = if (enableStanceSemanticVerify && keptBookSentences > 0 && !request.cancelled.get()) {
+                            verifyStanceSemantics(
+                                checked = checkedStance,
+                                pack = activePack,
+                                guards = stanceSpec.guards,
+                                started = started,
+                                device = device,
+                                friend = friend,
+                            )
+                        } else {
+                            checkedStance
+                        }
+                        if (request.cancelled.get()) { outcome = "cancelled"; return cancelledReply() }
+                        if (!sourcesCurrent()) return reply("原文已变化或当前不可见，暂时无法确认。")
+                        val response = verifiedStance.toResponseJson((System.nanoTime() - started) / 1_000_000)
                         diagnostics?.citedAnchors = response["sources"]?.jsonArray?.size ?: 0
                         outcome = "complete"
                         return response
@@ -440,6 +458,53 @@ class ReaderExplanation internal constructor(private val actor: LedgerActor, pri
                 System.currentTimeMillis(), outcome, if (BridgeConfig().testTraffic) "test" else "user", ms(timing.first), ms(timing.last), ms(System.nanoTime()),
                 timeouts.firstMs, timeouts.gapMs, timeouts.totalMs)
         }
+    }
+
+    /**
+     * TON-2009 第 2 步：对已通过程序关卡的「本书」句子追加一次逐句语义一致性复核。
+     * 仅在带 `stance` 请求上运行；复核失败、超时或返回无法解析时回退原结果，不阻断回答。
+     */
+    private suspend fun verifyStanceSemantics(
+        checked: CheckedStanceResult,
+        pack: StanceSourcePack,
+        guards: Set<com.coach.protocol.BookStanceGuard>,
+        started: Long,
+        device: String,
+        friend: String?,
+    ): CheckedStanceResult {
+        val items = extractStanceVerifyItems(checked)
+        if (items.isEmpty()) return checked
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        val remainingMs = (timeouts.totalMs - elapsedMs).coerceAtMost(stanceSemanticVerifyTimeoutMs)
+        if (remainingMs < 150L) return checked
+        val (verifySystem, verifyUser) = buildStanceSemanticVerifyPrompt(items)
+        val req = ChatRequest(
+            task = "READER_SELECTION",
+            model = model,
+            stream = false,
+            effort = "minimal",
+            maxTokens = 512,
+            system = verifySystem,
+            user = verifyUser,
+            friendId = friend,
+            friendDevice = if (friend != null) device else null,
+        )
+        val verifyResult = withTimeoutOrNull(remainingMs) {
+            runCatching {
+                runInterruptible(Dispatchers.IO) { bridge.chat(req) }
+            }.getOrNull()
+        } ?: return checked
+        if (friend == null) runCatching { actor.execute { recordAiCall(verifyResult.call.toJson()) } }
+        if (verifyResult !is BridgeResult.Success) return checked
+        val verdicts = parseStanceSemanticVerdicts(verifyResult.text, items.map { it.index }.toSet())
+            ?: return checked
+        return applyStanceSemanticVerdicts(
+            result = checked,
+            verdicts = verdicts,
+            guards = guards,
+            knownAnchors = pack.byAnchor.keys,
+            onVerifyLog = onStanceVerifyLog,
+        )
     }
 }
 

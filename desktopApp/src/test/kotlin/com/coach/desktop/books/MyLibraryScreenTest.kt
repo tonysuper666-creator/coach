@@ -267,7 +267,9 @@ class MyLibraryScreenTest {
                     )
                 }
             }
-            onNodeWithTag("library-qa-input").performTextInput("这本书的英译者是谁？")
+            // Phrasing outside the static zh->en table, so the window still has to ask the server to expand it.
+            // (「英译者」 itself is now in the table; see Ton2014OddFormatsCollectionQaTest for that question.)
+            onNodeWithTag("library-qa-input").performTextInput("这本书的英文版是谁翻的？")
             onNodeWithTag("library-qa-send").performClick()
             waitUntil(timeoutMillis = 10_000) {
                 runCatching { onNodeWithTag("library-qa-citation-0-0").assertExists() }.isSuccess

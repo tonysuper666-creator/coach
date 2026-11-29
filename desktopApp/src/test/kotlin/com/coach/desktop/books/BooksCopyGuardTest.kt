@@ -2,11 +2,12 @@ package com.coach.desktop.books
 
 import java.io.File
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * UX-13 静态守卫：扫描 `shared/books/src/main/kotlin` 所有非注释字符串字面量，
+ * UX-13 静态守卫：扫描 `shared/books/src/main/kotlin` 非注释字符串字面量，跳过 PDF 排版的缩写表，
  * 严禁暴露内部设备名、上游模型厂商名或诊断错误码。
  */
 class BooksCopyGuardTest {
@@ -17,18 +18,23 @@ class BooksCopyGuardTest {
         "智能", "小助手", "✨",
     )
     private val bannedAiWord = Regex("(?<![A-Za-z0-9_])AI(?![A-Za-z0-9_])")
+    private val pdfLayoutPath = "com/coach/desktop/books/LiteraturePdfLayout.kt"
+    private val splitCapsKeepTable = Regex(
+        """(?m)^[ \t]*private val splitCapsKeep = setOf\(\s*"[A-Z]{2,3}"(?:\s*,\s*"[A-Z]{2,3}")*\s*,?\s*\)""",
+    )
 
     @Test fun sharedBooksUserVisibleCopyHasNoBannedTerms() {
         val root = locateSharedBooksMain()
         val offenders = mutableListOf<String>()
 
         root.walkTopDown().filter { it.isFile && it.extension == "kt" }.forEach { file ->
-            for (text in extractKotlinStringLiterals(file.readText())) {
+            val path = file.relativeTo(root).invariantSeparatorsPath
+            for (text in extractKotlinStringLiterals(file.readText(), path)) {
                 banned.firstOrNull { it in text }?.let { term ->
-                    offenders += "${file.relativeTo(root).invariantSeparatorsPath}: 「$text」含禁用词「$term」"
+                    offenders += "$path: 「$text」含禁用词「$term」"
                 }
                 if (bannedAiWord.containsMatchIn(text)) {
-                    offenders += "${file.relativeTo(root).invariantSeparatorsPath}: 「$text」含禁用词「AI」"
+                    offenders += "$path: 「$text」含禁用词「AI」"
                 }
             }
         }
@@ -37,6 +43,16 @@ class BooksCopyGuardTest {
             offenders.isEmpty(),
             "shared/books/src/main/kotlin 中出现 UX-13 禁用词：\n" + offenders.joinToString("\n"),
         )
+    }
+
+    @Test fun onlyPdfLayoutAbbreviationTableIsSkipped() {
+        val source = """
+            val before = "AI"
+            private val splitCapsKeep = setOf("OF", "AI",)
+            val after = "AI"
+        """.trimIndent()
+        assertEquals(listOf("AI", "AI"), extractKotlinStringLiterals(source, pdfLayoutPath))
+        assertEquals(listOf("AI", "OF", "AI", "AI"), extractKotlinStringLiterals(source, "Other.kt"))
     }
 
     @Test fun explainPrivacyUsesPlainLearningServiceCopy() {
@@ -55,12 +71,14 @@ class BooksCopyGuardTest {
     }
 
     /** Linear-time lexer skipping `//` and `/* */` comments and extracting `"..."` and `"""..."""` literals. */
-    private fun extractKotlinStringLiterals(source: String): List<String> {
+    private fun extractKotlinStringLiterals(source: String, path: String): List<String> {
+        val table = if (path == pdfLayoutPath) splitCapsKeepTable.find(source)?.range else null
         val result = mutableListOf<String>()
         var i = 0
         val n = source.length
         while (i < n) {
             when {
+                table != null && i == table.first -> i = table.last + 1
                 // Line comment
                 i + 1 < n && source[i] == '/' && source[i + 1] == '/' -> {
                     i += 2

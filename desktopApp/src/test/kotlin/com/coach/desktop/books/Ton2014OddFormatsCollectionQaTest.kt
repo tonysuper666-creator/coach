@@ -143,7 +143,7 @@ class Ton2014OddFormatsCollectionQaTest {
                             "# Endnotes\n$endnote",
                             "# Endnotes\n$endnote Earlier translators also guessed at this line.",
                             "# Endnotes\n$endnote A later translation keeps the older reading.",
-                            "# Colophon\nThis work was written in the second century.\nIt was translated from Greek in 1862 by\nGeorge Long.",
+                            "# Colophon\nAn old book of private notes, kept by an emperor for himself.\nThis English edition was translated by\nGeorge Long, a Victorian classics teacher.",
                         ).joinToString("\n\u000c\n"),
                     )
                 },
@@ -180,7 +180,7 @@ class Ton2014OddFormatsCollectionQaTest {
                                     add(buildJsonObject {
                                         put("claim", "本书由 George Long 译成英文。")
                                         put("blockId", target["blockId"]!!.jsonPrimitive.content)
-                                        put("quoteAnchor", "translated from Greek in 1862")
+                                        put("quoteAnchor", "This English edition was translated by")
                                     })
                                 })
                                 put("hasMaterialConflict", false)

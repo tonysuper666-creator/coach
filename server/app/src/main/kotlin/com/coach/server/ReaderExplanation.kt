@@ -531,10 +531,11 @@ class ReaderExplanation internal constructor(private val actor: LedgerActor, pri
             guards = guards,
             effectiveReadThroughPage = effectiveReadThroughPage,
             strictSinglePageOnly = strictSinglePageOnly,
-            // TON-2016 / TON-2020 收口规则：复核判「部分」且补不了引（含 need=none）的句子直接丢掉；
+            // TON-2016 收口规则：复核说要补前句或后句、服务端又补不了引的句子直接丢掉；
             // 整题丢空时落到现有兜底句（applyStanceSemanticVerdicts 里的 noBookNotice）。
             dropUnexpandableNeed = true,
-            dropPartialNone = true,
+            // TON-2020 裁定：「部分 + need=none」不丢句，照 TON-2016 留作「部分」。预发 b7964049 上丢这类句子
+            // 让说话人或注家只靠结构交代的回答丢空或缺注（O4-B 只剩兜底、C2-B 缺注家标签），专项三连也变少。
             onVerifyLog = onStanceVerifyLog,
         )
     }

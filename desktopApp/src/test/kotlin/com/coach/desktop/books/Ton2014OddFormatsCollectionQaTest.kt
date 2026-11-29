@@ -125,6 +125,83 @@ class Ton2014OddFormatsCollectionQaTest {
     }
 
     @Test
+    fun translatorQuestionRanksCreditLineAboveEndnotesAboutTranslators() = runBlocking {
+        val root = Files.createTempDirectory("coach-ton2014-credit-")
+        try {
+            val lib = TextbookLibrary(root.resolve("lib"))
+            // Self-written stand-in for a long-endnotes classic: several endnote pages talk about translators at
+            // length, and only the short colophon on the last page names who made the English translation.
+            val endnote = "Translators disagree here. Some translators render the word as duty, other translators " +
+                "prefer office, and one translation drops the clause. I have translated it plainly; the translators " +
+                "who tried to mend the passage made it harder to follow."
+            val book = lib.importBook(
+                root.resolve("Classic-Endnotes.md").also {
+                    Files.writeString(
+                        it,
+                        listOf(
+                            "# Book One\nKeep your mind steady and do the next small duty well.",
+                            "# Endnotes\n$endnote",
+                            "# Endnotes\n$endnote Earlier translators also guessed at this line.",
+                            "# Endnotes\n$endnote A later translation keeps the older reading.",
+                            "# Colophon\nThis work was written in the second century.\nIt was translated from Greek in 1862 by\nGeorge Long.",
+                        ).joinToString("\n\u000c\n"),
+                    )
+                },
+            )
+            lib.save(book.copy(readingPage = book.pages.size))
+            val creditPage = book.pages.single { "George Long" in it.text }.number
+            val modes = mutableListOf<String>()
+            var creditBlockRank = -1
+            val turn = CollectionQaEngine.ask(
+                library = lib,
+                collectionId = CollectionQaVirtualCollections.READ_LIBRARY_ID,
+                question = "这本书的英译者是谁？",
+                currentBookId = book.id,
+                remoteAsk = { payload ->
+                    if ((payload["mode"] as? JsonPrimitive)?.contentOrNull == "expand_query") {
+                        modes += "expand_query"
+                        CourseServerCallResult(
+                            body = buildJsonObject {
+                                put("terms", buildJsonArray {
+                                    add(JsonPrimitive("translator"))
+                                    add(JsonPrimitive("translation"))
+                                })
+                            },
+                            error = null,
+                        )
+                    } else {
+                        modes += "ask"
+                        val blocks = payload["blocks"]!!.jsonArray.map { it.jsonObject }
+                        creditBlockRank = blocks.indexOfFirst { it["page"]!!.jsonPrimitive.content.toInt() == creditPage }
+                        val target = blocks[creditBlockRank.coerceAtLeast(0)]
+                        CourseServerCallResult(
+                            body = buildJsonObject {
+                                put("sentences", buildJsonArray {
+                                    add(buildJsonObject {
+                                        put("claim", "本书由 George Long 译成英文。")
+                                        put("blockId", target["blockId"]!!.jsonPrimitive.content)
+                                        put("quoteAnchor", "translated from Greek in 1862")
+                                    })
+                                })
+                                put("hasMaterialConflict", false)
+                                put("conflictSummaryZh", "")
+                            },
+                            error = null,
+                        )
+                    }
+                },
+            ).getOrThrow()
+            assertEquals(listOf("ask"), modes)
+            assertEquals(0, creditBlockRank, "credit page p.$creditPage must be the first candidate block")
+            assertEquals(1, turn.sentences.size)
+            assertEquals(book.id, turn.sentences.first().citation.bookId)
+            assertEquals(creditPage, turn.sentences.first().citation.page)
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun fiveOddFormatsAndClassicsRetrieveInBookAndRefuseOutOfBook() = runBlocking {
         val corpusRoot = Path.of(
             System.getProperty("coach.corpus.dir")
@@ -265,9 +342,14 @@ class Ton2014OddFormatsCollectionQaTest {
                 assertTrue(outZh.fallbackMessage?.contains("没有检索到") == true)
             }
 
-            // Verify endnotes-epub-meditations-long translator question expands via remoteAsk and cites real page
+            // TON-2014 staging miss: 「这本书的英译者是谁？」 on endnotes-epub-meditations-long. Real model terms
+            // ("translator", "translation", ...) pulled endnote pages that discuss translators and missed the
+            // colophon credit. The static table now covers 英译者 and the credit line is ranked, so no expansion
+            // is needed and the answer has to land on the credit page.
             val endnotesBook = books.getValue("endnotes")
+            val creditPage = endnotesBook.pages.first { "George Long" in it.text && "translated" in it.text }.number
             val endnotesModes = mutableListOf<String>()
+            var creditBlockRank = -1
             val translatorTurn = CollectionQaEngine.ask(
                 library = lib,
                 collectionId = CollectionQaVirtualCollections.READ_LIBRARY_ID,
@@ -279,9 +361,9 @@ class Ton2014OddFormatsCollectionQaTest {
                         CourseServerCallResult(
                             body = buildJsonObject {
                                 put("terms", buildJsonArray {
-                                    add(JsonPrimitive("translated"))
                                     add(JsonPrimitive("translator"))
-                                    add(JsonPrimitive("george long"))
+                                    add(JsonPrimitive("English translator"))
+                                    add(JsonPrimitive("translation"))
                                 })
                             },
                             error = null,
@@ -289,6 +371,10 @@ class Ton2014OddFormatsCollectionQaTest {
                     } else {
                         endnotesModes += "ask"
                         val blocks = payload["blocks"]!!.jsonArray.map { it.jsonObject }
+                        creditBlockRank = blocks.indexOfFirst {
+                            it["page"]!!.jsonPrimitive.content.toInt() == creditPage &&
+                                "George Long" in it["text"]!!.jsonPrimitive.content
+                        }
                         val target = blocks.first { "George Long" in it["text"]!!.jsonPrimitive.content }
                         val anchor = target["text"]!!.jsonPrimitive.content
                             .lineSequence()
@@ -314,10 +400,12 @@ class Ton2014OddFormatsCollectionQaTest {
                     }
                 },
             ).getOrThrow()
-            assertEquals(listOf("expand_query", "ask"), endnotesModes)
+            assertEquals(listOf("ask"), endnotesModes)
+            assertEquals(0, creditBlockRank, "credit page p.$creditPage must be the first candidate block")
             assertEquals(1, translatorTurn.sentences.size)
             val trCite = translatorTurn.sentences.first().citation
             assertEquals(endnotesBook.id, trCite.bookId)
+            assertEquals(creditPage, trCite.page)
             assertNotNull(endnotesBook.page(trCite.page))
             Unit
         } finally {

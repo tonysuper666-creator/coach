@@ -89,6 +89,7 @@ internal object CollectionQaRetriever {
         val roleBoosts: Set<CourseMaterialRole>,
         val allMatchTerms: Set<String>,
         val definitionIntent: Boolean = false,
+        val translatorCreditIntent: Boolean = false,
     )
 
     private val weekPattern = Regex("""第\s*(\d{1,2})\s*周|week\s*(\d{1,2})""", RegexOption.IGNORE_CASE)
@@ -104,6 +105,12 @@ internal object CollectionQaRetriever {
     // "什么是 X / X 的定义 / What is X?" — the asker wants the textbook's own definition passage.
     private val definitionIntentRegex = Regex(
         """(?i)定义|什么是|是什么|什么叫|何谓|含义|\bwhat\s+(?:is|are)\b|\bdefin(?:e|ed|ition)\b|\bmeaning\s+of\b""",
+    )
+    // "这本书的英译者是谁 / Who translated this book?" — the answer sits on a credit line (colophon, title page),
+    // which has to outrank endnotes that merely discuss "translators" at length.
+    private val translatorCreditIntentRegex = Regex("""(?i)译者|英译|译本|谁(?:翻)?译|\btranslat(?:or|ors|ed|ion)\b""")
+    private val translatorCreditLineRegex = Regex(
+        """\b[Tt]ranslated\b[^.;!?]{0,80}?\bby\s+[A-Z][\p{L}'-]+|\b[Tt]ranslat(?:ion|or)s?\s*(?:by|:)\s+[A-Z][\p{L}'-]+|\b[Ee]nglish\s+translation\s+(?:by|of)\s+[A-Z][\p{L}'-]+""",
     )
     private val definitionHeadingCueRegex = Regex("""(?i)\bdefin|\bwhat\s+(?:is|are)\b|定义|含义|是什么""")
     private val definitionSentenceCueRegex = Regex(
@@ -414,6 +421,11 @@ internal object CollectionQaRetriever {
         "仿真" to listOf("simulation", "simulations", "simulate", "simulated"),
         "约束" to listOf("constraint", "constraints", "cone", "bounded"),
         "沉思录" to listOf("meditations"),
+        "英译者" to listOf("translator", "translated", "translation"),
+        "英译本" to listOf("translator", "translated", "translation"),
+        "译者" to listOf("translator", "translated", "translation"),
+        "译本" to listOf("translator", "translated", "translation"),
+        "英译" to listOf("translator", "translated", "translation"),
         "马可" to listOf("marcus", "aurelius"),
         "奥勒留" to listOf("aurelius", "marcus"),
         "理性" to listOf("reason", "rational", "ruling", "mind", "understanding"),
@@ -1578,6 +1590,7 @@ internal object CollectionQaRetriever {
             roleBoosts = roleBoosts,
             allMatchTerms = allMatch,
             definitionIntent = definitionIntentRegex.containsMatchIn(question),
+            translatorCreditIntent = translatorCreditIntentRegex.containsMatchIn(question),
         )
     }
 
@@ -1598,6 +1611,7 @@ internal object CollectionQaRetriever {
         val definitionHeadingHit: Boolean = false,
         val definitionSentenceHit: Boolean = false,
         val isChapterApparatus: Boolean = false,
+        val translatorCreditLineHit: Boolean = false,
     )
 
     private fun looksLikeTocOrIndexPage(rawText: String): Boolean {
@@ -1837,6 +1851,8 @@ internal object CollectionQaRetriever {
                             definitionHeadingHit = defHeadingHit && !apparatus,
                             definitionSentenceHit = defSentenceHit && !apparatus,
                             isChapterApparatus = apparatus,
+                            translatorCreditLineHit = queryProfile.translatorCreditIntent &&
+                                translatorCreditLineRegex.containsMatchIn(normText),
                         )
                     }
                 }
@@ -1899,6 +1915,7 @@ internal object CollectionQaRetriever {
             val ftsBonus = if (rp.ftsHit) 1.0 else 0.0
             val definitionBonus = (if (rp.definitionHeadingHit) 5.0 else 0.0) + (if (rp.definitionSentenceHit) 3.0 else 0.0)
             val apparatusPenalty = if (rp.isChapterApparatus) -6.0 else 0.0
+            val translatorCreditBonus = if (rp.translatorCreditLineHit) 8.0 else 0.0
             val authorityBoost = when (rp.mat.authorityRank) {
                 1 -> 1.4
                 2 -> 0.9
@@ -1911,7 +1928,7 @@ internal object CollectionQaRetriever {
             val titlePreferredBoost = if (rp.mat.bookId in queryProfile.titlePreferredBookIds) 1.5 else 0.0
 
             val total = bm25Score + coverageBonus + headingBonus + phraseBonus + coOccurBonus + defBonus +
-                boilerplatePenalty + tocOrIndexPenalty + ftsBonus + definitionBonus + apparatusPenalty + authorityBoost + weekBoost + roleBoost +
+                boilerplatePenalty + tocOrIndexPenalty + ftsBonus + definitionBonus + apparatusPenalty + translatorCreditBonus + authorityBoost + weekBoost + roleBoost +
                 currentBookBoost + titlePreferredBoost
             if (rp.hasBoilerplate && total <= 0.0) continue
 

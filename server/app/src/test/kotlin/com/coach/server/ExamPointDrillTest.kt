@@ -713,6 +713,210 @@ class ExamPointDrillTest {
         assertTrue(genRepairBroken.keys[2].startsWith("drill-repair-retry-"))
     }
 
+    @Test
+    fun sixBookCombinedCourseFansOutPerBookAndCoversAllSixWithUniqueIds() = runBlocking {
+        val books = listOf(
+            "723dec671a4da7bcd6f665c1504253f2d6f3ce162de9e80949f868c16cdb770e" to ("Biology" to "Cellular respiration converts glucose into adenosine triphosphate inside mitochondria."),
+            "e4e91aa48b4e95ccdbac33ae938dae7e890bc0e123796635052bcafe53301671" to ("College Physics" to "Mechanical work equals the product of force along displacement and distance moved."),
+            "c4fa1cf65f2d0c34cc46679cc3f5d7b988d3db89e53f6cf5d3c3bf5a1e628b10" to ("Sociology 2e" to "Socialization teaches individuals the shared norms and values of their society."),
+            "7e9784728fa0bd41d1a4265babccd148b43a6ebad5c97ee3f3b1b3e42b178605" to ("Psychology" to "Classical conditioning pairs a neutral stimulus repeatedly with an unconditioned stimulus."),
+            "6c8dc9a3942833cc9e9bff8937a025fd0184c3cf10ee7780270a3634e1ed175d" to ("Introductory Statistics" to "Standard deviation measures how far individual observations deviate from the sample mean."),
+            "fb4dc24f2623ceea612ef040066f3d3d36f94be8959558dc864fb7c897b442d6" to ("Economics 2e" to "Opportunity cost measures the value of the next best alternative forgone in a choice."),
+        )
+        val blocks = buildJsonArray {
+            for ((bookId, meta) in books) {
+                val (title, sentence) = meta
+                add(block(bookId, "CORE_TEXTBOOK", "$sentence Additional detailed explanation for $title.", title, page = 20))
+                add(block(bookId, "CORE_TEXTBOOK", "Follow-up application context for $title concepts on the second page.", title, page = 21))
+            }
+        }
+        val quoteByBook = books.associate { (id, meta) -> id to meta.second }
+        val gen = object : BatchAiTransport {
+            val keys = java.util.Collections.synchronizedList(mutableListOf<String>())
+            override suspend fun generateSection(
+                systemPrompt: String,
+                userPrompt: String,
+                task: String,
+                batchKey: String,
+                maxTokens: Int,
+            ): BatchTransportReply {
+                keys += batchKey
+                assertTrue((systemPrompt + userPrompt).toByteArray().size + 4096 < 90_000)
+                val materials = Json.parseToJsonElement(userPrompt).jsonObject.arr("materials")
+                val bookIds = materials.map { it.jsonObject.str("bookId") }.distinct()
+                assertEquals(1, bookIds.size, "Multi-book fan-out must isolate one textbook per call")
+                val bid = bookIds.single()
+                val q = quoteByBook.getValue(bid)
+                val out = choicesJson(
+                    listOf("c1" to "A", "c2" to "B"),
+                    quote = q,
+                    bookId = bid,
+                    stem = "针对该教材核心机制，以下哪项理解正确（${bid.take(6)}）？",
+                    page = 20,
+                )
+                return BatchTransportReply(out, CompanionRouteChannel.HAIKU_BATCH, haiku, 1, 1, 0, 1, 1)
+            }
+        }
+        val check = object : BatchAiTransport {
+            override suspend fun generateSection(
+                systemPrompt: String,
+                userPrompt: String,
+                task: String,
+                batchKey: String,
+                maxTokens: Int,
+            ): BatchTransportReply {
+                val materials = Json.parseToJsonElement(userPrompt).jsonObject.arr("materials")
+                val bid = materials.first().jsonObject.str("bookId")
+                val q = quoteByBook.getValue(bid)
+                val out = votes(listOf("c1" to "A", "c2" to "B"), bookId = bid, quote = q, page = 20)
+                return BatchTransportReply(out, CompanionRouteChannel.HAIKU_BATCH, gpt, 1, 1, 0, 1, 1)
+            }
+        }
+        val req = buildJsonObject {
+            put("topicId", "point-combined-6")
+            put("topicTitle", "六本 OpenStax 教材合课综合考点")
+            put("examFormat", "只考选择题")
+            put("blocks", blocks)
+        }
+        val body = ExamPointDrillPipeline(gen, check).generate(req)
+        val choices = body.arr("choices")
+        assertEquals(12, choices.size, "Expected 2 choices per book across 6 books")
+        assertEquals(0, body.int("missingChoices"))
+        assertNull((body["emptyReason"] as? JsonPrimitive)?.contentOrNull)
+        val ids = choices.map { it.jsonObject.str("id") }
+        assertEquals(ids.distinct().size, ids.size, "Merged choices must have unique ids")
+        val representedBooks = choices.map {
+            (it.jsonObject["options"] as JsonArray).first().jsonObject.obj("citation").str("bookId")
+        }.toSet()
+        assertEquals(books.map { it.first }.toSet(), representedBooks, "Every textbook must be represented in merged choices")
+        val coverage = body.arr("bookCoverage")
+        assertEquals(6, coverage.size)
+        assertTrue(coverage.all { it.jsonObject.str("status") == "ok" && it.jsonObject.int("choices") == 2 })
+        assertTrue(body["missingBooks"] == null || body.arr("missingBooks").isEmpty())
+        assertEquals(6, gen.keys.distinct().size, "Each textbook slice must use a distinct batchKey")
+    }
+
+    @Test
+    fun multiBookCombinedCourseReportsPartialMissingAndFilteredBooksExplicitly() = runBlocking {
+        val okBooks = listOf(
+            "book-bio" to ("Biology" to "Enzymes accelerate biochemical reactions by lowering activation energy barriers."),
+            "book-phy" to ("Physics" to "Net force equals mass multiplied by acceleration in an inertial frame."),
+            "book-eco" to ("Economics" to "Marginal benefit declines as additional units of a good are consumed."),
+        )
+        val blocks = buildJsonArray {
+            for ((id, meta) in okBooks) add(block(id, "CORE_TEXTBOOK", meta.second, meta.first, page = 12))
+            add(block("book-toc", "CORE_TEXTBOOK", "Contents\n1.1 Overview 3\n2.1 Theory 19\n3.1 Cases 45\n4.1 Review 78", "TOC Book", page = 2))
+            add(block("book-empty", "CORE_TEXTBOOK", "Sociological imagination links personal biography with broader historical forces.", "Sociology", page = 15))
+            add(block("book-fail", "CORE_TEXTBOOK", "Confidence intervals provide a range of plausible values for a population parameter.", "Statistics", page = 18))
+        }
+        val quoteByBook = okBooks.associate { (id, meta) -> id to meta.second }
+        val gen = object : BatchAiTransport {
+            override suspend fun generateSection(
+                systemPrompt: String,
+                userPrompt: String,
+                task: String,
+                batchKey: String,
+                maxTokens: Int,
+            ): BatchTransportReply {
+                val bid = Json.parseToJsonElement(userPrompt).jsonObject.arr("materials").first().jsonObject.str("bookId")
+                return when (bid) {
+                    "book-empty" -> BatchTransportReply("""{"choices":[],"essay":null}""", CompanionRouteChannel.HAIKU_BATCH, haiku, 1, 1, 0, 1, 1)
+                    "book-fail" -> throw MockError(io.ktor.http.HttpStatusCode.ServiceUnavailable, "上游分片超时")
+                    else -> BatchTransportReply(
+                        choicesJson(listOf("c1" to "A"), quote = quoteByBook.getValue(bid), bookId = bid, page = 12),
+                        CompanionRouteChannel.HAIKU_BATCH, haiku, 1, 1, 0, 1, 1,
+                    )
+                }
+            }
+        }
+        val check = object : BatchAiTransport {
+            override suspend fun generateSection(
+                systemPrompt: String,
+                userPrompt: String,
+                task: String,
+                batchKey: String,
+                maxTokens: Int,
+            ): BatchTransportReply {
+                val bid = Json.parseToJsonElement(userPrompt).jsonObject.arr("materials").first().jsonObject.str("bookId")
+                return BatchTransportReply(
+                    votes(listOf("c1" to "A"), bookId = bid, quote = quoteByBook.getValue(bid), page = 12),
+                    CompanionRouteChannel.HAIKU_BATCH, gpt, 1, 1, 0, 1, 1,
+                )
+            }
+        }
+        val body = ExamPointDrillPipeline(gen, check).generate(input(choiceOnly = true, blocks = blocks))
+        assertEquals(3, body.arr("choices").size, "Successful books must still return valid choices")
+        val coverageByBook = body.arr("bookCoverage").associate { it.jsonObject.str("bookId") to it.jsonObject }
+        assertEquals(6, coverageByBook.size)
+        assertEquals("ok", coverageByBook.getValue("book-bio").str("status"))
+        assertEquals("ok", coverageByBook.getValue("book-phy").str("status"))
+        assertEquals("ok", coverageByBook.getValue("book-eco").str("status"))
+        assertEquals("filtered", coverageByBook.getValue("book-toc").str("status"))
+        assertEquals("empty", coverageByBook.getValue("book-empty").str("status"))
+        assertEquals("failed", coverageByBook.getValue("book-fail").str("status"))
+        val missingByBook = body.arr("missingBooks").associate { it.jsonObject.str("bookId") to it.jsonObject }
+        assertEquals(setOf("book-toc", "book-empty", "book-fail"), missingByBook.keys)
+        assertTrue(missingByBook.getValue("book-toc").str("reason").contains("目录"))
+        assertTrue(missingByBook.getValue("book-fail").str("reason").contains("超时"))
+    }
+
+    @Test
+    fun multiBookAllFailedPropagatesErrorAndFreeGrant429NeverSwallowed() = runBlocking {
+        val twoBooks = buildJsonArray {
+            add(block("b1", "CORE_TEXTBOOK", textbook, "Book 1", page = 10))
+            add(block("b2", "CORE_TEXTBOOK", "Demand curves slope downward when income effects are normal.", "Book 2", page = 11))
+        }
+        val allFailGen = object : BatchAiTransport {
+            override suspend fun generateSection(
+                systemPrompt: String, userPrompt: String, task: String, batchKey: String, maxTokens: Int,
+            ): BatchTransportReply = throw MockError(io.ktor.http.HttpStatusCode.ServiceUnavailable, "全部下游不可用")
+        }
+        var caughtAllFail: MockError? = null
+        try {
+            ExamPointDrillPipeline(allFailGen, script(gpt) { error("unused") }).generate(input(choiceOnly = true, blocks = twoBooks))
+        } catch (e: MockError) {
+            caughtAllFail = e
+        }
+        assertEquals(io.ktor.http.HttpStatusCode.ServiceUnavailable, caughtAllFail?.status)
+
+        val partial429Gen = object : BatchAiTransport {
+            override suspend fun generateSection(
+                systemPrompt: String, userPrompt: String, task: String, batchKey: String, maxTokens: Int,
+            ): BatchTransportReply {
+                val bid = Json.parseToJsonElement(userPrompt).jsonObject.arr("materials").first().jsonObject.str("bookId")
+                if (bid == "b2") throw MockError(io.ktor.http.HttpStatusCode.TooManyRequests, "这个月的免费额度用完了")
+                return BatchTransportReply(choicesJson(listOf("c1" to "A"), bookId = "b1", page = 10), CompanionRouteChannel.HAIKU_BATCH, haiku, 1, 1, 0, 1, 1)
+            }
+        }
+        var caught429: MockError? = null
+        try {
+            ExamPointDrillPipeline(partial429Gen, script(gpt) { votes(listOf("c1" to "A"), bookId = "b1", page = 10) }).generate(input(choiceOnly = true, blocks = twoBooks))
+        } catch (e: MockError) {
+            caught429 = e
+        }
+        assertEquals(io.ktor.http.HttpStatusCode.TooManyRequests, caught429?.status)
+    }
+
+    @Test
+    fun sha256BookIdTypoIsSalvagedAndRecheckBrokenJsonRetriesOnce() = runBlocking {
+        val realSha = "fb4dc24f2623ceea612ef040066f3d3d36f94be8959558dc864fb7c897b442d6"
+        val typoSha = "fb4dc24f2623ceea612ef040066f3d3d36f94be8959558dc864fb7c897b442d7"
+        val blocks = buildJsonArray { add(block(realSha, "CORE_TEXTBOOK", textbook, "Economics 2e", page = 38)) }
+        val gen = script(haiku) { choicesJson(listOf("c1" to "A"), bookId = typoSha, page = 38) }
+        val check = script(gpt) { call ->
+            when (call) {
+                1 -> votes(listOf("c1" to "B"), bookId = realSha, page = 38)
+                2 -> """{"answers":[{"id":"c1", broken"""
+                else -> votes(listOf("c1" to "A"), bookId = realSha, page = 38)
+            }
+        }
+        val body = ExamPointDrillPipeline(gen, check).generate(input(choiceOnly = true, blocks = blocks))
+        assertEquals(1, body.arr("choices").size)
+        assertEquals(realSha, option(body, 0, 0).obj("citation").str("bookId"))
+        assertEquals(3, check.prompts.size)
+        assertTrue(check.keys[2].startsWith("drill-recheck-retry-"))
+    }
+
     private fun choiceObj(
         id: String,
         stem: String,

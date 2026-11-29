@@ -1,14 +1,26 @@
 package com.coach.desktop.books
 
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.runSkikoComposeUiTest
 import com.coach.client.PairedCredentials
 import com.coach.desktop.DesktopIdentity
+import com.coach.ui.CoachTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -256,6 +268,133 @@ class ExamPointDrillLocalTest {
             assertEquals(6, progress?.completed)
             assertEquals(6, progress?.total)
             assertEquals(false, progress?.running)
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sixTextbooksWithRelevantPagesSurviveDesktopRequestSelection() {
+        val sources = (1..6).map { i ->
+            CourseTopicSourceLink(
+                topicId = "topic",
+                bookId = "book-$i",
+                bookTitle = "Book $i",
+                bookFormat = "pdf",
+                role = CourseMaterialRole.CORE_TEXTBOOK,
+                authorityRank = 1,
+                startPage = 1,
+                endPage = 6,
+            )
+        }
+        val topic = CourseTopicEntry(
+            topicId = "topic",
+            collectionId = "c",
+            weekLabel = CourseExamPoints.LABEL,
+            weekNum = null,
+            ord = 1,
+            title = "Inertia",
+            examStatus = CourseTopicStatus.EXAMINABLE,
+            userLocked = false,
+            sources = sources,
+        )
+        val detail = CourseDetailSnapshot(
+            courseId = "c",
+            title = "Course",
+            examProfile = CourseExamProfile(examEnabled = true),
+            materials = emptyList(),
+            examinableTopics = listOf(topic),
+            pendingTopics = emptyList(),
+            excludedTopics = emptyList(),
+        )
+        val pages = sources.associate { src ->
+            src.bookId to (1..6).map { n ->
+                BookPage(n, "Inertia describes resistance to a change in velocity. This example considers body $n in ${src.bookTitle}.")
+            }
+        }
+        val request = CourseAutoAligner.buildTopicPackRequest(detail, topic, pages)
+        val ids = request.getValue("blocks").jsonArray.map { it.jsonObject.getValue("bookId").jsonPrimitive.content }.toSet()
+        assertEquals(sources.map { it.bookId }.toSet(), ids, "All 6 textbooks must survive outgoing request selection")
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun missingBooksDecodePersistStatusLineAndDisplayOnDesktop() {
+        val dir = Files.createTempDirectory("coach-drill-missing-books-")
+        try {
+            val serverBody = buildJsonObject {
+                ExamPointDrillLocal.encode(sample(3, 0)).forEach { (k, v) -> put(k, v) }
+                put("missingBooks", buildJsonArray {
+                    add(buildJsonObject {
+                        put("bookId", "book-soc")
+                        put("bookTitle", "Sociology 2e")
+                        put("status", "filtered")
+                        put("reason", "材料只有目录页，无法出题")
+                    })
+                    add(buildJsonObject {
+                        put("bookId", "book-stat")
+                        put("bookTitle", "Introductory Statistics")
+                        put("status", "failed")
+                        put("reason", "上游分片超时")
+                    })
+                })
+            }
+            val decoded = ExamPointDrillLocal.decode(serverBody)!!
+            assertEquals(2, decoded.missingBooks.size)
+            assertEquals("Sociology 2e", decoded.missingBooks[0].bookTitle)
+            assertEquals("材料只有目录页，无法出题", decoded.missingBooks[0].reason)
+
+            val verified = ExamPointDrillLocal.verify(decoded, mapOf("tb" to listOf(BookPage(1, quote))))
+            assertEquals(2, verified.missingBooks.size)
+
+            val status = ExamPointDrillLocal.statusLine(verified)!!
+            assertTrue(status.contains("Sociology 2e"), "statusLine should include missing book title: $status")
+            assertTrue(status.contains("材料只有目录页，无法出题"), "statusLine should include missing book reason: $status")
+            assertTrue(status.contains("Introductory Statistics"), "statusLine should include second missing book title: $status")
+
+            // Persist in CourseStore SQLite and reload across a fresh TextbookLibrary instance
+            val libDir = dir.resolve("lib")
+            val lib = TextbookLibrary(libDir, lazyPdfExtras = false)
+            val tbFile = dir.resolve("Supply-Textbook.md")
+            Files.writeString(tbFile, "Supply shifts: $quote")
+            val tbBook = lib.stageBookImport(tbFile).book
+            val courseId = lib.withCourseDatabase { db ->
+                val (cid, _) = CourseStore.createCourse(
+                    db,
+                    "Combined Course",
+                    CourseExamProfile(examEnabled = true),
+                    listOf(tbBook.id),
+                )
+                CourseAutoAligner.alignLocally(db, cid)
+                cid
+            }
+            val topicId = lib.courseDetail(courseId).examinableTopics.first().topicId
+            lib.withCourseDatabase { db ->
+                CourseStore.saveTopicPack(
+                    db,
+                    topicId,
+                    CourseTopicPack(topicId = topicId, summary = "s", authorityNotice = "", drill = verified),
+                    "hash-1",
+                )
+            }
+            val reopened = TextbookLibrary(libDir, lazyPdfExtras = false)
+            val reloaded = reopened.courseDetail(courseId).examinableTopics.single { it.topicId == topicId }.pack!!.drill!!
+            assertEquals(2, reloaded.missingBooks.size)
+            assertEquals("Sociology 2e", reloaded.missingBooks[0].bookTitle)
+            assertEquals("上游分片超时", reloaded.missingBooks[1].reason)
+
+            // Verify CourseTeachingDrill displays missingBooks title and reason in UI
+            runSkikoComposeUiTest(size = Size(800f, 600f)) {
+                setContent {
+                    CoachTheme(false) {
+                        CourseTeachingDrill(drill = reloaded, onJumpCitation = {})
+                    }
+                }
+                waitForIdle()
+                onNodeWithTag("course-teaching-drill-missing-books").assertIsDisplayed()
+                onNodeWithText("《Sociology 2e》：材料只有目录页，无法出题", substring = true).assertIsDisplayed()
+                onNodeWithText("《Introductory Statistics》：上游分片超时", substring = true).assertIsDisplayed()
+            }
         } finally {
             dir.toFile().deleteRecursively()
         }

@@ -6,6 +6,12 @@ import io.ktor.http.HttpStatusCode
 import java.text.BreakIterator
 import java.util.Locale
 import kotlin.random.Random
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -71,6 +77,42 @@ data class SupportVote(
     val duplicate: Boolean = false,
 )
 
+data class ExamPointBookCoverage(
+    val bookId: String,
+    val bookTitle: String,
+    val choices: Int,
+    val status: String,
+    val reason: String? = null,
+) {
+    fun toJson(): JsonObject = buildJsonObject {
+        put("bookId", bookId)
+        put("bookTitle", bookTitle)
+        put("choices", choices)
+        put("status", status)
+        if (reason != null) put("reason", reason) else put("reason", kotlinx.serialization.json.JsonNull)
+    }
+}
+
+data class ExamPointMissingBook(
+    val bookId: String,
+    val bookTitle: String,
+    val status: String,
+    val reason: String,
+) {
+    fun toJson(): JsonObject = buildJsonObject {
+        put("bookId", bookId)
+        put("bookTitle", bookTitle)
+        put("status", status)
+        put("reason", reason)
+    }
+}
+
+data class ExamPointPrepareReport(
+    val blocks: List<CourseMaterialTextBlock>,
+    val emptyReason: String?,
+    val filteredBooks: List<ExamPointBookCoverage>,
+)
+
 data class ExamPointAdmission(
     val choices: JsonArray,
     val essay: JsonObject?,
@@ -82,6 +124,8 @@ data class ExamPointAdmission(
     val emptyReason: String?,
     val generatorModel: String,
     val checkerModel: String,
+    val bookCoverage: List<ExamPointBookCoverage> = emptyList(),
+    val missingBooks: List<ExamPointMissingBook> = emptyList(),
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("generationVersion", 2)
@@ -95,6 +139,12 @@ data class ExamPointAdmission(
         if (emptyReason != null) put("emptyReason", emptyReason) else put("emptyReason", kotlinx.serialization.json.JsonNull)
         put("generatorModel", generatorModel)
         put("checkerModel", checkerModel)
+        if (bookCoverage.isNotEmpty()) {
+            put("bookCoverage", JsonArray(bookCoverage.map { it.toJson() }))
+        }
+        if (missingBooks.isNotEmpty()) {
+            put("missingBooks", JsonArray(missingBooks.map { it.toJson() }))
+        }
     }
 }
 
@@ -303,9 +353,27 @@ object ExamPointDrillGate {
     }
 
     fun prepare(blocks: List<CourseMaterialTextBlock>): Pair<List<CourseMaterialTextBlock>, String?> {
+        val report = prepareWithReport(blocks)
+        return report.blocks to report.emptyReason
+    }
+
+    fun prepareWithReport(blocks: List<CourseMaterialTextBlock>): ExamPointPrepareReport {
         var droppedPastExam = false
         var droppedToc = false
         var droppedExercise = false
+        val bookTitles = linkedMapOf<String, String>()
+        val nonPastBooks = linkedSetOf<String>()
+        val bookDroppedToc = hashSetOf<String>()
+        val bookDroppedExercise = hashSetOf<String>()
+        val bookDroppedPastExam = hashSetOf<String>()
+        for (block in blocks) {
+            if (block.bookId.isNotBlank()) {
+                bookTitles.putIfAbsent(block.bookId, block.bookTitle.ifBlank { block.bookId })
+                if (!block.role.equals("PAST_EXAM", ignoreCase = true) && !CourseQualityGates.isPastExamTitle(block.bookTitle)) {
+                    nonPastBooks += block.bookId
+                }
+            }
+        }
         val sorted = blocks.sortedWith(compareBy({ it.authorityRank }, { it.bookId }, { it.page }))
         val kept = mutableListOf<CourseMaterialTextBlock>()
         var currentTextbook: String? = null
@@ -316,10 +384,12 @@ object ExamPointDrillGate {
         for (block in sorted) {
             if (block.role.equals("PAST_EXAM", ignoreCase = true) || CourseQualityGates.isPastExamTitle(block.bookTitle)) {
                 droppedPastExam = true
+                bookDroppedPastExam += block.bookId
                 continue
             }
             if (isTocOrIndexBlock(block.text)) {
                 droppedToc = true
+                bookDroppedToc += block.bookId
                 continue
             }
             if (block.role == "CORE_TEXTBOOK") {
@@ -351,6 +421,7 @@ object ExamPointDrillGate {
                         } else {
                             tailPages++
                             droppedExercise = true
+                            bookDroppedExercise += block.bookId
                             continue
                         }
                     } else {
@@ -367,6 +438,7 @@ object ExamPointDrillGate {
                         ?.let { Regex("""^(?:#{1,6}\s*)?(\d{1,2})\.\d+""").find(it)?.groupValues?.get(1)?.toIntOrNull() }
                     if (stripped.isBlank()) {
                         droppedExercise = true
+                        bookDroppedExercise += block.bookId
                         continue
                     }
                     kept += block.copy(text = stripped)
@@ -376,6 +448,7 @@ object ExamPointDrillGate {
                 val stripped = stripExerciseText(block.text)
                 if (stripped.isBlank()) {
                     droppedExercise = true
+                    bookDroppedExercise += block.bookId
                     continue
                 }
                 kept += block.copy(text = stripped)
@@ -384,6 +457,22 @@ object ExamPointDrillGate {
             kept += block
         }
         val ordered = kept.sortedWith(compareBy({ it.authorityRank }, { it.page }, { it.bookId }))
+        val keptBookIds = ordered.map { it.bookId }.toSet()
+        val filteredBooks = nonPastBooks.filter { it !in keptBookIds }.map { bid ->
+            val reason = when {
+                bid in bookDroppedToc && bid !in bookDroppedExercise -> "材料只有目录页，无法出题"
+                bid in bookDroppedExercise -> "材料只有章末习题，不能作为教材结论出题"
+                bid in bookDroppedPastExam -> "只有往年题，不能进题库"
+                else -> "没有可引用的教材或讲义"
+            }
+            ExamPointBookCoverage(
+                bookId = bid,
+                bookTitle = bookTitles[bid] ?: bid,
+                choices = 0,
+                status = "filtered",
+                reason = reason,
+            )
+        }
         val reason = when {
             ordered.isNotEmpty() -> null
             droppedToc && !droppedExercise && !droppedPastExam -> "材料只有目录页，无法出题"
@@ -393,7 +482,7 @@ object ExamPointDrillGate {
             droppedPastExam -> "只有往年题，不能进题库"
             else -> "没有可引用的教材或讲义"
         }
-        return ordered to reason
+        return ExamPointPrepareReport(ordered, reason, filteredBooks)
     }
 
     fun parseDrafts(raw: JsonObject): List<ChoiceDraft> {
@@ -496,6 +585,8 @@ object ExamPointDrillGate {
         topicId: String = "",
         topicTitle: String = "",
         requireChinese: Boolean = false,
+        maxChoices: Int = ExamPointDrillLimits.MAX_CHOICES,
+        minChoices: Int = ExamPointDrillLimits.MIN_CHOICES,
     ): ExamPointAdmission {
         val discards = linkedMapOf<String, Int>()
         val choiceLocalDiscards = linkedMapOf<String, Int>()
@@ -503,7 +594,7 @@ object ExamPointDrillGate {
         fun drop(reason: String) { discards[reason] = (discards[reason] ?: 0) + 1 }
         if (!generatorModel.startsWith("claude-haiku")) {
             drop("wrong_vendor")
-            return emptyAdmission(3, essayWanted, discards, 0, 0, "出题模型不是 Haiku，整批未入库", generatorModel, checkerModel)
+            return emptyAdmission(minChoices, essayWanted, discards, 0, 0, "出题模型不是 Haiku，整批未入库", generatorModel, checkerModel)
         }
         val checkerOk = checkerModel.startsWith("gpt-")
         val byPage = blocks.groupBy { it.bookId to it.page }
@@ -540,14 +631,14 @@ object ExamPointDrillGate {
             }
             val finalReason = verdicts.last()
             if (finalReason == null) {
-                stored += storedChoice(draft, byPage, byBook, "$topicId\u0000${draft.id}")
+                stored += storedChoice(draft, byPage, byBook, textbookIds, "$topicId\u0000${draft.id}")
             } else {
                 drop(finalReason)
                 choiceCheckerDiscards[finalReason] = (choiceCheckerDiscards[finalReason] ?: 0) + 1
             }
         }
-        val kept = stored.take(ExamPointDrillLimits.MAX_CHOICES)
-        val missing = (ExamPointDrillLimits.MIN_CHOICES - kept.size).coerceAtLeast(0)
+        val kept = stored.take(maxChoices)
+        val missing = (minChoices - kept.size).coerceAtLeast(0)
         val essayResult = if (!essayWanted) {
             null to false
         } else {
@@ -627,7 +718,7 @@ object ExamPointDrillGate {
             }
             ok
         }
-        if (finals.last()) return storedEssay(essay, byPage, byBook) to false
+        if (finals.last()) return storedEssay(essay, byPage, byBook, textbookIds) to false
         drop("essay_unsupported")
         return null to true
     }
@@ -764,9 +855,30 @@ object ExamPointDrillGate {
         textbookIds: Set<String>,
     ): CourseVerifiedCitation? {
         if (raw == null) return null
-        val verified = CourseQualityGates.verifyCitation(raw, byPage, byBook) ?: return null
-        if (textbookIds.isNotEmpty() && verified.bookId !in textbookIds) return null
-        return verified
+        val verified = CourseQualityGates.verifyCitation(raw, byPage, byBook)
+        if (verified != null) {
+            if (textbookIds.isNotEmpty() && verified.bookId !in textbookIds) return null
+            return verified
+        }
+        // Salvage 64-char SHA-256 bookId typos or cross-textbook swaps in multi-book requests,
+        // while still rejecting citations that explicitly targeted a non-textbook slide/handout.
+        val rawBookId = raw.str("bookId").trim()
+        if (textbookIds.isNotEmpty() && rawBookId in byBook && rawBookId !in textbookIds) return null
+        val quote = raw.str("quote").trim()
+        if (quote.isBlank() || !isSubstantiveQuote(quote)) return null
+        val candidateBookIds = if (textbookIds.isNotEmpty()) textbookIds else byBook.keys
+        val requestedPage = (raw["page"] as? JsonPrimitive)?.intOrNull
+        for (bid in candidateBookIds) {
+            if (bid == rawBookId) continue
+            val attempt = buildJsonObject {
+                put("bookId", bid)
+                requestedPage?.let { put("page", it) }
+                put("quote", quote)
+            }
+            val matched = CourseQualityGates.verifyCitation(attempt, byPage, byBook)
+            if (matched != null) return matched
+        }
+        return null
     }
 
     private fun textbookHasQuote(
@@ -786,6 +898,7 @@ object ExamPointDrillGate {
         draft: ChoiceDraft,
         byPage: Map<Pair<String, Int>, List<CourseMaterialTextBlock>>,
         byBook: Map<String, List<CourseMaterialTextBlock>>,
+        textbookIds: Set<String>,
         seed: String,
     ): JsonObject = buildJsonObject {
         put("id", draft.id)
@@ -794,7 +907,7 @@ object ExamPointDrillGate {
             // The blind check already agreed on this draft, so its letter is final there.
             // Storing reorders the same options so the key is not always A or B.
             for (opt in ChoiceOptionOrder.reorder(draft.options, seed)) {
-                val verified = CourseQualityGates.verifyCitation(opt.citation!!, byPage, byBook)!!
+                val verified = verifiedSupport(opt.citation, byPage, byBook, textbookIds)!!
                 add(buildJsonObject {
                     put("letter", opt.letter)
                     put("text", opt.text)
@@ -810,11 +923,12 @@ object ExamPointDrillGate {
         essay: EssayDraft,
         byPage: Map<Pair<String, Int>, List<CourseMaterialTextBlock>>,
         byBook: Map<String, List<CourseMaterialTextBlock>>,
+        textbookIds: Set<String>,
     ): JsonObject = buildJsonObject {
         put("thesis", essay.thesis)
         put("paragraphs", buildJsonArray {
             for (paragraph in essay.paragraphs) {
-                val verified = CourseQualityGates.verifyCitation(paragraph.citation!!, byPage, byBook)!!
+                val verified = verifiedSupport(paragraph.citation, byPage, byBook, textbookIds)!!
                 add(buildJsonObject {
                     put("claim", paragraph.claim)
                     put("citation", verified.toJson())
@@ -832,6 +946,8 @@ object ExamPointDrillGate {
         emptyReason: String?,
         generatorModel: String,
         checkerModel: String,
+        bookCoverage: List<ExamPointBookCoverage> = emptyList(),
+        missingBooks: List<ExamPointMissingBook> = emptyList(),
     ) = ExamPointAdmission(
         choices = buildJsonArray {},
         essay = null,
@@ -843,6 +959,8 @@ object ExamPointDrillGate {
         emptyReason = emptyReason,
         generatorModel = generatorModel,
         checkerModel = checkerModel,
+        bookCoverage = bookCoverage,
+        missingBooks = missingBooks,
     )
 }
 
@@ -852,6 +970,29 @@ class ExamPointDrillPipeline(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
+    private data class MultiBookSliceContext(
+        val bookId: String,
+        val bookTitle: String,
+        val maxChoices: Int,
+    )
+
+    private sealed interface BookSliceOutcome {
+        val bookId: String
+        val bookTitle: String
+
+        data class Completed(
+            override val bookId: String,
+            override val bookTitle: String,
+            val admission: ExamPointAdmission,
+        ) : BookSliceOutcome
+
+        data class Failed(
+            override val bookId: String,
+            override val bookTitle: String,
+            val error: Throwable,
+        ) : BookSliceOutcome
+    }
+
     suspend fun generate(input: JsonObject): JsonObject {
         val topicId = input.str("topicId").ifBlank { "point" }
         val topicTitle = input.str("topicTitle").ifBlank { "这个考点" }
@@ -860,13 +1001,221 @@ class ExamPointDrillPipeline(
             .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
         val essayWanted = ExamPointDrillGate.essayEligible(input.str("examFormat"), techniques)
         val blocks = readBlocks(input)
-        val (prepared, emptyReason) = ExamPointDrillGate.prepare(blocks)
-        if (prepared.isEmpty()) {
+        val prep = ExamPointDrillGate.prepareWithReport(blocks)
+        if (prep.blocks.isEmpty()) {
+            val missing = prep.filteredBooks.map {
+                ExamPointMissingBook(it.bookId, it.bookTitle, it.status, it.reason ?: (prep.emptyReason ?: "没有可引用的教材或讲义"))
+            }
             return ExamPointDrillGate.emptyAdmission(
-                ExamPointDrillLimits.MIN_CHOICES, essayWanted, emptyMap(), 0, 0, emptyReason, "", "",
+                ExamPointDrillLimits.MIN_CHOICES, essayWanted, emptyMap(), 0, 0, prep.emptyReason, "", "",
+                bookCoverage = prep.filteredBooks,
+                missingBooks = missing,
             ).toJson()
         }
-        val system = generatorSystem(essayWanted)
+        val textbookBookIds = prep.blocks.filter { it.role == "CORE_TEXTBOOK" }.map { it.bookId }.distinct()
+        val allPreparedBookIds = prep.blocks.map { it.bookId }.distinct()
+        val fanOutBookIds = when {
+            textbookBookIds.size >= 2 -> textbookBookIds
+            textbookBookIds.isEmpty() && allPreparedBookIds.size >= 2 -> allPreparedBookIds
+            else -> emptyList()
+        }
+        if (fanOutBookIds.size >= 2) {
+            return generateMultiBook(
+                topicId = topicId,
+                topicTitle = topicTitle,
+                requireChinese = requireChinese,
+                essayWanted = essayWanted,
+                prepared = prep.blocks,
+                filteredBooks = prep.filteredBooks,
+                fanOutBookIds = fanOutBookIds,
+            ).toJson()
+        }
+        val single = generateSingleSlice(
+            topicId = topicId,
+            topicTitle = topicTitle,
+            requireChinese = requireChinese,
+            essayWanted = essayWanted,
+            prepared = prep.blocks,
+            batchKeySuffix = "",
+            multiBook = null,
+        )
+        if (prep.filteredBooks.isEmpty()) return single.toJson()
+        val activeBookId = textbookBookIds.firstOrNull() ?: allPreparedBookIds.firstOrNull().orEmpty()
+        val activeBookTitle = prep.blocks.firstOrNull { it.bookId == activeBookId }?.bookTitle?.ifBlank { activeBookId } ?: activeBookId
+        val activeEntry = ExamPointBookCoverage(
+            bookId = activeBookId,
+            bookTitle = activeBookTitle,
+            choices = single.choices.size,
+            status = if (single.choices.isNotEmpty()) "ok" else "empty",
+            reason = if (single.choices.isNotEmpty()) null else (single.emptyReason ?: "模型没有写出可用的题"),
+        )
+        val coverage = listOf(activeEntry) + prep.filteredBooks
+        val missing = coverage.filter { it.choices == 0 }.map {
+            ExamPointMissingBook(it.bookId, it.bookTitle, it.status, it.reason ?: "未产出可用题目")
+        }
+        return single.copy(bookCoverage = coverage, missingBooks = missing).toJson()
+    }
+
+    private suspend fun generateMultiBook(
+        topicId: String,
+        topicTitle: String,
+        requireChinese: Boolean,
+        essayWanted: Boolean,
+        prepared: List<CourseMaterialTextBlock>,
+        filteredBooks: List<ExamPointBookCoverage>,
+        fanOutBookIds: List<String>,
+    ): ExamPointAdmission {
+        val perBookMax = if (fanOutBookIds.size <= 2) 3 else 2
+        val semaphore = Semaphore(6)
+        val outcomes = coroutineScope {
+            fanOutBookIds.mapIndexed { index, bid ->
+                val bookBlocks = prepared.filter { it.bookId == bid }
+                val bookTitle = bookBlocks.firstOrNull()?.bookTitle?.ifBlank { bid } ?: bid
+                val bookHash = sha256(bid.toByteArray(Charsets.UTF_8)).take(12)
+                async {
+                    semaphore.withPermit {
+                        try {
+                            val admission = generateSingleSlice(
+                                topicId = topicId,
+                                topicTitle = topicTitle,
+                                requireChinese = requireChinese,
+                                essayWanted = essayWanted && index == 0,
+                                prepared = bookBlocks,
+                                batchKeySuffix = "-b-$bookHash",
+                                multiBook = MultiBookSliceContext(bid, bookTitle, perBookMax),
+                            )
+                            BookSliceOutcome.Completed(bid, bookTitle, admission)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: FriendServiceError) {
+                            throw e
+                        } catch (e: MockError) {
+                            if (e.status == HttpStatusCode.TooManyRequests) throw e
+                            BookSliceOutcome.Failed(bid, bookTitle, e)
+                        } catch (e: Exception) {
+                            BookSliceOutcome.Failed(bid, bookTitle, e)
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+
+        val completed = outcomes.filterIsInstance<BookSliceOutcome.Completed>()
+        val failed = outcomes.filterIsInstance<BookSliceOutcome.Failed>()
+        if (completed.isEmpty() && failed.isNotEmpty()) {
+            throw failed.first().error
+        }
+
+        val perBookChoiceQueues = completed.map { outcome ->
+            ArrayDeque(outcome.admission.choices.map { it.jsonObject })
+        }
+        val mergedCap = maxOf(ExamPointDrillLimits.MAX_CHOICES, fanOutBookIds.size * 2).coerceAtMost(12)
+        val mergedRaw = mutableListOf<JsonObject>()
+        var madeProgress = true
+        while (mergedRaw.size < mergedCap && madeProgress) {
+            madeProgress = false
+            for (queue in perBookChoiceQueues) {
+                if (mergedRaw.size >= mergedCap) break
+                val next = queue.removeFirstOrNull() ?: continue
+                mergedRaw += next
+                madeProgress = true
+            }
+        }
+        val reindexedChoices = JsonArray(
+            mergedRaw.mapIndexed { idx, obj ->
+                buildJsonObject {
+                    obj.forEach { (k, v) -> if (k != "id") put(k, v) }
+                    put("id", "c${idx + 1}")
+                }
+            },
+        )
+
+        val discards = linkedMapOf<String, Int>()
+        var checked = 0
+        var agreed = 0
+        var generatorModel = ""
+        var checkerModel = ""
+        var mergedEssay: JsonObject? = null
+        for (item in completed) {
+            checked += item.admission.checked
+            agreed += item.admission.agreed
+            item.admission.discards.forEach { (reason, count) ->
+                discards[reason] = (discards[reason] ?: 0) + count
+            }
+            if (generatorModel.isBlank() && item.admission.generatorModel.isNotBlank()) {
+                generatorModel = item.admission.generatorModel
+            }
+            if (checkerModel.isBlank() && item.admission.checkerModel.isNotBlank()) {
+                checkerModel = item.admission.checkerModel
+            }
+            if (mergedEssay == null && item.admission.essay != null) {
+                mergedEssay = item.admission.essay
+            }
+        }
+
+        val coverage = outcomes.map { outcome ->
+            when (outcome) {
+                is BookSliceOutcome.Completed -> {
+                    val count = outcome.admission.choices.size
+                    ExamPointBookCoverage(
+                        bookId = outcome.bookId,
+                        bookTitle = outcome.bookTitle,
+                        choices = count,
+                        status = if (count > 0) "ok" else "empty",
+                        reason = if (count > 0) null else (outcome.admission.emptyReason ?: "模型没有写出可用的题"),
+                    )
+                }
+                is BookSliceOutcome.Failed -> ExamPointBookCoverage(
+                    bookId = outcome.bookId,
+                    bookTitle = outcome.bookTitle,
+                    choices = 0,
+                    status = "failed",
+                    reason = outcome.error.message?.takeIf { it.isNotBlank() } ?: "出题调用失败",
+                )
+            }
+        } + filteredBooks
+
+        val missingBooks = coverage.filter { it.choices == 0 }.map {
+            ExamPointMissingBook(it.bookId, it.bookTitle, it.status, it.reason ?: "未产出可用题目")
+        }
+        val targetMin = maxOf(ExamPointDrillLimits.MIN_CHOICES, fanOutBookIds.size)
+        val missingChoices = (targetMin - reindexedChoices.size).coerceAtLeast(0)
+        val emptyReason = if (reindexedChoices.isNotEmpty()) {
+            null
+        } else {
+            val detail = missingBooks.take(4).joinToString("；") { "${it.bookTitle}：${it.reason}" }
+            if (detail.isNotBlank()) "多教材合课（${coverage.size} 本）均未产出可用题目（$detail）"
+            else "多教材合课（${coverage.size} 本）均未产出可用题目"
+        }
+
+        return ExamPointAdmission(
+            choices = reindexedChoices,
+            essay = mergedEssay,
+            missingChoices = missingChoices,
+            essayMissing = essayWanted && mergedEssay == null,
+            discards = discards,
+            checked = checked,
+            agreed = agreed,
+            emptyReason = emptyReason,
+            generatorModel = generatorModel,
+            checkerModel = checkerModel,
+            bookCoverage = coverage,
+            missingBooks = missingBooks,
+        )
+    }
+
+    private suspend fun generateSingleSlice(
+        topicId: String,
+        topicTitle: String,
+        requireChinese: Boolean,
+        essayWanted: Boolean,
+        prepared: List<CourseMaterialTextBlock>,
+        batchKeySuffix: String,
+        multiBook: MultiBookSliceContext?,
+    ): ExamPointAdmission {
+        val maxChoices = multiBook?.maxChoices ?: ExamPointDrillLimits.MAX_CHOICES
+        val minChoices = if (multiBook != null) 1 else ExamPointDrillLimits.MIN_CHOICES
+        val system = generatorSystem(essayWanted, multiBook)
         // Generation, rewrites and blind checks share the same evidence. Allow room for the
         // generated paper on the check, as well as the topic and instructions on each request.
         val overhead = (system + sourcePrompt(topicTitle, emptyList(), essayWanted)).toByteArray().size
@@ -876,22 +1225,23 @@ class ExamPointDrillPipeline(
         val prompt = sourcePrompt(topicTitle, kept, essayWanted)
         // Durable batches cache their result by key, even after a prompt or exam format changes.
         val scope = sha256("$system\u0000$prompt".toByteArray(Charsets.UTF_8))
+        val keyBase = "$topicId$batchKeySuffix-$scope"
         var first = generator.generateSection(
             systemPrompt = system,
             userPrompt = prompt,
             task = "exam_point_drill",
-            batchKey = "drill-gen-$topicId-$scope",
+            batchKey = "drill-gen-$keyBase",
             maxTokens = ExamPointDrillLimits.MAX_TOKENS,
         )
         if (!first.model.startsWith("claude-haiku")) {
             return ExamPointDrillGate.emptyAdmission(
-                ExamPointDrillLimits.MIN_CHOICES, essayWanted, mapOf("wrong_vendor" to 1), 0, 0,
+                minChoices, essayWanted, mapOf("wrong_vendor" to 1), 0, 0,
                 "出题模型不是 Haiku，整批未入库", first.model, "",
-            ).toJson()
+            )
         }
         var firstParsed = extractJsonObjectOrNull(first.text)
         var firstJson = firstParsed ?: buildJsonObject {}
-        var drafts = ExamPointDrillGate.parseDrafts(firstJson)
+        var drafts = ExamPointDrillGate.parseDrafts(firstJson).take(maxChoices)
         val initialChoiceRows = firstJson["choices"] as? JsonArray
         val firstMalformed = firstParsed == null || initialChoiceRows == null || (initialChoiceRows.isNotEmpty() && drafts.isEmpty())
         if (firstMalformed) {
@@ -899,14 +1249,14 @@ class ExamPointDrillPipeline(
                 systemPrompt = system,
                 userPrompt = "$prompt\n上一轮返回的 JSON 格式损坏或被截断，请重新输出严格合法、括号完整闭合、包含 choices 数组的单个 JSON 对象，不要附加解释文字。",
                 task = "exam_point_drill",
-                batchKey = "drill-gen-retry-$topicId-$scope",
+                batchKey = "drill-gen-retry-$keyBase",
                 maxTokens = ExamPointDrillLimits.MAX_TOKENS,
             )
             if (retried.model.startsWith("claude-haiku")) {
                 first = retried
                 firstParsed = extractJsonObjectOrNull(retried.text)
                 firstJson = firstParsed ?: buildJsonObject {}
-                drafts = ExamPointDrillGate.parseDrafts(firstJson)
+                drafts = ExamPointDrillGate.parseDrafts(firstJson).take(maxChoices)
             }
         }
         var essay = if (essayWanted) ExamPointDrillGate.parseEssay(firstJson) else null
@@ -932,10 +1282,10 @@ class ExamPointDrillPipeline(
                 repairPrompt(topicTitle, kept, essayWanted, failedIds, essayNeedsRewrite, failedReasons)
             }
             var repair = generator.generateSection(
-                systemPrompt = generatorSystem(essayWanted),
+                systemPrompt = generatorSystem(essayWanted, multiBook),
                 userPrompt = repairUserPrompt,
                 task = "exam_point_drill",
-                batchKey = "drill-repair-$topicId-$scope",
+                batchKey = "drill-repair-$keyBase",
                 maxTokens = ExamPointDrillLimits.MAX_TOKENS,
             )
             if (repair.model.startsWith("claude-haiku")) {
@@ -944,10 +1294,10 @@ class ExamPointDrillPipeline(
                     (repairedParsed["choices"] as? JsonArray == null && (!essayNeedsRewrite || repairedParsed["essay"] == null))
                 if (repairMalformed) {
                     val repairRetry = generator.generateSection(
-                        systemPrompt = generatorSystem(essayWanted),
+                        systemPrompt = generatorSystem(essayWanted, multiBook),
                         userPrompt = "$repairUserPrompt\n上一轮重写返回的 JSON 格式损坏或被截断，请重新输出严格合法、括号完整闭合的单个 JSON 对象。",
                         task = "exam_point_drill",
-                        batchKey = "drill-repair-retry-$topicId-$scope",
+                        batchKey = "drill-repair-retry-$keyBase",
                         maxTokens = ExamPointDrillLimits.MAX_TOKENS,
                     )
                     if (repairRetry.model.startsWith("claude-haiku")) {
@@ -959,7 +1309,7 @@ class ExamPointDrillPipeline(
                 val rewritten = ExamPointDrillGate.parseDrafts(repaired).associateBy { it.id }
                 drafts = drafts.map { draft -> if (draft.id in failedIds) rewritten[draft.id] ?: draft else draft }
                 val extras = rewritten.filterKeys { id -> drafts.none { it.id == id } }.values
-                drafts = (drafts + extras).take(ExamPointDrillLimits.MAX_CHOICES)
+                drafts = (drafts + extras).take(maxChoices)
                 if (essayNeedsRewrite) essay = ExamPointDrillGate.parseEssay(repaired) ?: essay
             }
         }
@@ -976,7 +1326,7 @@ class ExamPointDrillPipeline(
         val essayVotes = mutableListOf<List<SupportVote>>()
         var checkerModel = ""
         if (ready.isNotEmpty() || essayReady != null) {
-            var checked = askChecker(topicTitle, kept, ready, essayReady, "drill-check-$topicId-$scope")
+            var checked = askChecker(topicTitle, kept, ready, essayReady, "drill-check-$keyBase", multiBook)
             checkerModel = checked.model
             if (checked.model.startsWith("gpt-")) {
                 var checkedParsed = extractJsonObjectOrNull(checked.text)
@@ -984,7 +1334,7 @@ class ExamPointDrillPipeline(
                 val checkerEmptyOrBroken = checkedParsed == null ||
                     ((ready.isNotEmpty() && parsedVotes.first.isEmpty()) && (essayReady == null || parsedVotes.second.isEmpty()))
                 if (checkerEmptyOrBroken) {
-                    val checkedRetry = askChecker(topicTitle, kept, ready, essayReady, "drill-check-retry-$topicId-$scope")
+                    val checkedRetry = askChecker(topicTitle, kept, ready, essayReady, "drill-check-retry-$keyBase", multiBook)
                     if (checkedRetry.model.startsWith("gpt-")) {
                         checked = checkedRetry
                         checkerModel = checkedRetry.model
@@ -1001,12 +1351,27 @@ class ExamPointDrillPipeline(
                 }
                 val essayAgain = essayReady != null && !essayRoundAgrees(essayReady, essayRound, indexes, textbookIds)
                 if (again.isNotEmpty() || essayAgain) {
-                    val second = askChecker(
-                        topicTitle, kept, again, if (essayAgain) essayReady else null, "drill-recheck-$topicId-$scope",
+                    var second = askChecker(
+                        topicTitle, kept, again, if (essayAgain) essayReady else null, "drill-recheck-$keyBase", multiBook,
                     )
                     if (second.model.startsWith("gpt-")) {
                         checkerModel = second.model
-                        val (answers2, essayRound2) = ExamPointDrillGate.parseVotes(extractJsonObject(second.text))
+                        var secondParsed = extractJsonObjectOrNull(second.text)
+                        var secondVotes = ExamPointDrillGate.parseVotes(secondParsed ?: buildJsonObject {})
+                        val secondBroken = secondParsed == null ||
+                            ((again.isNotEmpty() && secondVotes.first.isEmpty()) && (!essayAgain || secondVotes.second.isEmpty()))
+                        if (secondBroken) {
+                            val secondRetry = askChecker(
+                                topicTitle, kept, again, if (essayAgain) essayReady else null, "drill-recheck-retry-$keyBase", multiBook,
+                            )
+                            if (secondRetry.model.startsWith("gpt-")) {
+                                second = secondRetry
+                                checkerModel = secondRetry.model
+                                secondParsed = extractJsonObjectOrNull(secondRetry.text)
+                                secondVotes = ExamPointDrillGate.parseVotes(secondParsed ?: buildJsonObject {})
+                            }
+                        }
+                        val (answers2, essayRound2) = secondVotes
                         again.forEach { draft -> votes.getOrPut(draft.id) { mutableListOf() }.add(answers2[draft.id] ?: SupportVote()) }
                         if (essayAgain) essayVotes += essayRound2
                     }
@@ -1025,7 +1390,9 @@ class ExamPointDrillPipeline(
             topicId = topicId,
             topicTitle = topicTitle,
             requireChinese = requireChinese,
-        ).toJson()
+            maxChoices = maxChoices,
+            minChoices = minChoices,
+        )
     }
 
     private suspend fun askChecker(
@@ -1034,19 +1401,23 @@ class ExamPointDrillPipeline(
         choices: List<ChoiceDraft>,
         essay: EssayDraft?,
         batchKey: String,
+        multiBook: MultiBookSliceContext? = null,
     ): BatchTransportReply = checker.generateSection(
-        systemPrompt = """
-            你看不到标准答案，也不要猜测出题人的意图。只根据材料独立作答。
-            每道单选给出 letter，并在 support 里抄一处逐字支持该选项的原句（bookId、page、quote）；同时判断这道题是否真正考查当前考点 topicTitle 本身：
-            - 中文题干对英文考点，按语义判断，不得因为语言不同或题干未出现英文考点原词就判离题。
-            - 只要题目考查的是当前考点主题下的具体指标、机制、推导结果、参数变动影响或相关行为反应，均属于在考点上（onTopic 设为 true）。
-            - 只有当题目明显考查同页另一个无关概念、目录定位或章末习题时，才设 onTopic 为 false；拿不准时默认 onTopic 为 true。
-            - 若与本组前面某道题重复考查同一个定义，设 duplicate 为 true。
-            绝不能把章末习题、判断题待判陈述（True/False/Unclear）或分析题题设当作教材结论出处。
-            有教材时 support 必须来自 CORE_TEXTBOOK。同一句两边都有时，bookId 填教材。
-            论述提纲的每个要点按顺序给出：有原句支撑则 supported 为 true 并附 support，否则 supported 为 false。
-            只输出 JSON：{"answers":[{"id":"...","letter":"A","onTopic":true,"duplicate":false,"support":{"bookId":"...","page":1,"quote":"..."}}],"essay":[{"supported":true,"support":{"bookId":"...","page":1,"quote":"..."}}]}
-        """.trimIndent(),
+        systemPrompt = buildString {
+            appendLine("你看不到标准答案，也不要猜测出题人的意图。只根据材料独立作答。")
+            appendLine("每道单选给出 letter，并在 support 里抄一处逐字支持该选项的原句（bookId、page、quote）；同时判断这道题是否真正考查当前考点 topicTitle 本身：")
+            appendLine("- 中文题干对英文考点，按语义判断，不得因为语言不同或题干未出现英文考点原词就判离题。")
+            if (multiBook != null) {
+                appendLine("- 当前为多教材合课出题中的单书分片（《${multiBook.bookTitle}》）：只要题目考查的是本书所给正文材料中的核心概念、机制、规律或应用，均属于在考点上（onTopic 设为 true），不得因为合课标题涵盖多门教材而判离题。")
+            }
+            appendLine("- 只要题目考查的是当前考点主题下的具体指标、机制、推导结果、参数变动影响或相关行为反应，均属于在考点上（onTopic 设为 true）。")
+            appendLine("- 只有当题目明显考查同页另一个无关概念、目录定位或章末习题时，才设 onTopic 为 false；拿不准时默认 onTopic 为 true。")
+            appendLine("- 若与本组前面某道题重复考查同一个定义，设 duplicate 为 true。")
+            appendLine("绝不能把章末习题、判断题待判陈述（True/False/Unclear）或分析题题设当作教材结论出处。")
+            appendLine("有教材时 support 必须来自 CORE_TEXTBOOK。同一句两边都有时，bookId 填教材。")
+            appendLine("论述提纲的每个要点按顺序给出：有原句支撑则 supported 为 true 并附 support，否则 supported 为 false。")
+            append("""只输出 JSON：{"answers":[{"id":"...","letter":"A","onTopic":true,"duplicate":false,"support":{"bookId":"...","page":1,"quote":"..."}}],"essay":[{"supported":true,"support":{"bookId":"...","page":1,"quote":"..."}}]}""")
+        },
         userPrompt = buildJsonObject {
             put("topicTitle", topicTitle)
             put("materials", materialsJson(blocks))
@@ -1077,18 +1448,26 @@ class ExamPointDrillPipeline(
         ExamPointDrillGate.checkerEssaySupportOk(round[index], indexes.byPage, indexes.byBook, textbookIds)
     }
 
-    private fun generatorSystem(essayWanted: Boolean) = """
-        你在为备考写教学题。题干考理解，不考原句复述，不得连续摘抄材料里 8 个英文词或 12 个汉字。
-        语言要求：所有题干（stem）、选项（text）、理由（reason）以及论述提纲（thesis、claim）一律使用简体中文书写；专业术语、缩写和公式可在中文句子中保留英文原词；原句引用（citation.quote）必须保持材料原文语言逐字摘抄，不得翻译。
-        每题直接考查 topicTitle 本身，最多 ${ExamPointDrillLimits.MAX_CHOICES} 道。只写材料确实能支撑的不同角度，如机制、适用边界或情境应用。材料不足宁可少写，能支撑一道就只写一道，没有依据就返回空数组 "choices":[]。严禁用同页其他概念或重复的定义凑数。
-        严禁出「哪一节/哪一章/第几页讲 X」这类目录定位题；严禁把章末习题、判断题（True/False/Unclear）的待判陈述或分析题题设当作教材结论出处。
-        每题恰好 4 个选项，字母固定为 A、B、C、D，恰好一个 correct 为 true。
-        每个选项（包括三个错项）都要说明对错理由 reason。citation 填 bookId、page、quote。quote 须逐字摘录能直接支持该理由的完整连续原句或子句。只摘一两个词或凭空添加判断的题不要写。字符位置由服务端核准。
-        材料里有 CORE_TEXTBOOK 时，引用只能来自教材，不能引用课件或讲义。
-        不要使用往年题，不要输出材料里没有的页码。
-        ${if (essayWanted) "另外写一份论述提纲：thesis，2 到 6 个 paragraphs，每段 claim 紧扣当前考点并挂一处完整教材原句。论点用自己的话，不要照抄原文。" else "不要写论述提纲，essay 设为 null。"}
-        只输出 JSON：{"choices":[{"id":"c1","stem":"...","options":[{"letter":"A","text":"...","correct":false,"reason":"...","citation":{"bookId":"...","page":1,"quote":"..."}}]}],"essay":null}
-    """.trimIndent()
+    private fun generatorSystem(essayWanted: Boolean, multiBook: MultiBookSliceContext? = null): String {
+        val cap = multiBook?.maxChoices ?: ExamPointDrillLimits.MAX_CHOICES
+        val scopeLine = if (multiBook != null) {
+            "当前为多教材合课出题，你负责其中《${multiBook.bookTitle}》的分片。请紧扣本分片所给正文材料的核心概念（结合合课考点 topicTitle），写 1 到 $cap 道高质量理解题；只要材料包含有效正文概念，就必须产出至少 1 道题，不得仅因合课标题跨学科而返回空数组。只有材料完全不含可考正文概念时才返回 \"choices\":[]。"
+        } else {
+            "每题直接考查 topicTitle 本身，最多 $cap 道。只写材料确实能支撑的不同角度，如机制、适用边界或情境应用。材料不足宁可少写，能支撑一道就只写一道，没有依据就返回空数组 \"choices\":[]。严禁用同页其他概念或重复的定义凑数。"
+        }
+        return """
+            你在为备考写教学题。题干考理解，不考原句复述，不得连续摘抄材料里 8 个英文词或 12 个汉字。
+            语言要求：所有题干（stem）、选项（text）、理由（reason）以及论述提纲（thesis、claim）一律使用简体中文书写；专业术语、缩写和公式可在中文句子中保留英文原词；原句引用（citation.quote）必须保持材料原文语言逐字摘抄，不得翻译。
+            $scopeLine
+            严禁出「哪一节/哪一章/第几页讲 X」这类目录定位题；严禁把章末习题、判断题（True/False/Unclear）的待判陈述或分析题题设当作教材结论出处。
+            每题恰好 4 个选项，字母固定为 A、B、C、D，恰好一个 correct 为 true。
+            每个选项（包括三个错项）都要说明对错理由 reason。citation 填 bookId、page、quote。quote 须逐字摘录能直接支持该理由的完整连续原句或子句。只摘一两个词或凭空添加判断的题不要写。字符位置由服务端核准。
+            材料里有 CORE_TEXTBOOK 时，引用只能来自教材，不能引用课件或讲义。
+            不要使用往年题，不要输出材料里没有的页码。
+            ${if (essayWanted) "另外写一份论述提纲：thesis，2 到 6 个 paragraphs，每段 claim 紧扣当前考点并挂一处完整教材原句。论点用自己的话，不要照抄原文。" else "不要写论述提纲，essay 设为 null。"}
+            只输出 JSON：{"choices":[{"id":"c1","stem":"...","options":[{"letter":"A","text":"...","correct":false,"reason":"...","citation":{"bookId":"...","page":1,"quote":"..."}}]}],"essay":null}
+        """.trimIndent()
+    }
 
     private fun sourcePrompt(topicTitle: String, blocks: List<CourseMaterialTextBlock>, essayWanted: Boolean) = buildJsonObject {
         put("topicTitle", topicTitle)
@@ -1171,6 +1550,7 @@ class ExamPointDrillPipeline(
 
     private fun materialJson(block: CourseMaterialTextBlock) = buildJsonObject {
         put("bookId", block.bookId)
+        if (block.bookTitle.isNotBlank()) put("bookTitle", block.bookTitle)
         put("role", block.role)
         put("page", block.page)
         put("text", block.text)

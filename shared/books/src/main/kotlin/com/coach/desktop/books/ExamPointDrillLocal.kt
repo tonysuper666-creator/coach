@@ -35,6 +35,13 @@ internal data class EssayOutline(
     val paragraphs: List<EssayOutlineParagraph>,
 )
 
+internal data class ExamPointMissingBookLocal(
+    val bookId: String,
+    val bookTitle: String,
+    val status: String,
+    val reason: String,
+)
+
 internal data class ExamPointDrill(
     val choices: List<TeachingChoice>,
     val essay: EssayOutline?,
@@ -47,6 +54,7 @@ internal data class ExamPointDrill(
     val generatorModel: String = "",
     val checkerModel: String = "",
     val generationVersion: Int = 1,
+    val missingBooks: List<ExamPointMissingBookLocal> = emptyList(),
 )
 
 internal data class ExamPointDrillReport(
@@ -71,6 +79,16 @@ internal data class ExamPointDrillReport(
 
 /** Local copy of an admitted drill. Citations are checked again against the pages on this computer. */
 internal object ExamPointDrillLocal {
+    fun missingBooksSummary(missingBooks: List<ExamPointMissingBookLocal>): String? {
+        if (missingBooks.isEmpty()) return null
+        val details = missingBooks.joinToString("；") { item ->
+            val title = item.bookTitle.ifBlank { item.bookId }
+            val reason = item.reason.ifBlank { item.status.ifBlank { "未出题" } }
+            "《$title》：$reason"
+        }
+        return "未出题教材（${missingBooks.size} 本）：$details"
+    }
+
     fun statusLine(drill: ExamPointDrill?): String? {
         drill ?: return null
         val essayPart = when {
@@ -78,13 +96,14 @@ internal object ExamPointDrillLocal {
             drill.essayMissing -> "论述提纲未通过核对"
             else -> null
         }
+        val missingBookPart = missingBooksSummary(drill.missingBooks)
         if (drill.choices.isEmpty()) {
             val why = drill.emptyReason ?: "这个考点还没有可用的题"
             val gap = if (drill.missingChoices > 0) "$why · 缺 ${drill.missingChoices} 题" else why
-            return listOfNotNull(gap, essayPart).joinToString(" · ")
+            return listOfNotNull(gap, essayPart, missingBookPart).joinToString(" · ")
         }
         val choicePart = if (drill.missingChoices > 0) "缺 ${drill.missingChoices} 题" else "${drill.choices.size} 道单选"
-        return listOfNotNull(choicePart, essayPart).joinToString(" · ")
+        return listOfNotNull(choicePart, essayPart, missingBookPart).joinToString(" · ")
     }
 
     fun isCompleted(point: CourseTopicEntry): Boolean {
@@ -229,10 +248,22 @@ internal object ExamPointDrillLocal {
         drill.emptyReason?.let { put("emptyReason", it) }
         put("generatorModel", drill.generatorModel)
         put("checkerModel", drill.checkerModel)
+        if (drill.missingBooks.isNotEmpty()) {
+            put("missingBooks", buildJsonArray {
+                for (item in drill.missingBooks) {
+                    add(buildJsonObject {
+                        put("bookId", item.bookId)
+                        put("bookTitle", item.bookTitle)
+                        put("status", item.status)
+                        put("reason", item.reason)
+                    })
+                }
+            })
+        }
     }
 
     fun decode(body: JsonObject): ExamPointDrill? {
-        if (body["choices"] !is JsonArray && body["missingChoices"] == null && body["emptyReason"] == null) return null
+        if (body["choices"] !is JsonArray && body["missingChoices"] == null && body["emptyReason"] == null && body["missingBooks"] !is JsonArray) return null
         val choices = (body["choices"] as? JsonArray).orEmpty().mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
             val options = (obj["options"] as? JsonArray).orEmpty().mapNotNull { optEl ->
@@ -266,6 +297,20 @@ internal object ExamPointDrillLocal {
         val serverMissing = body.int("missingChoices")
         val missing = maxOf(serverMissing, (3 - choices.size).coerceAtLeast(0))
         val essayMissing = body.bool("essayMissing") || (essayObj != null && essay == null)
+        val missingBooks = (body["missingBooks"] as? JsonArray).orEmpty().mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val bookId = obj.str("bookId").trim()
+            val bookTitle = obj.str("bookTitle").trim()
+            val status = obj.str("status").trim()
+            val reason = obj.str("reason").trim()
+            if (bookId.isBlank() && bookTitle.isBlank()) return@mapNotNull null
+            ExamPointMissingBookLocal(
+                bookId = bookId,
+                bookTitle = bookTitle.ifBlank { bookId },
+                status = status,
+                reason = reason.ifBlank { status.ifBlank { "未产出可用题目" } },
+            )
+        }
         return ExamPointDrill(
             choices = choices,
             essay = essay,
@@ -281,6 +326,7 @@ internal object ExamPointDrillLocal {
             generatorModel = body.str("generatorModel"),
             checkerModel = body.str("checkerModel"),
             generationVersion = body.int("generationVersion").coerceAtLeast(1),
+            missingBooks = missingBooks,
         )
     }
 

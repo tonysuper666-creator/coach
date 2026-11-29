@@ -511,7 +511,9 @@ internal fun CourseTeachingDrill(
         Text("先做题，再看讲解", style = MaterialTheme.typography.titleMedium, color = colors.fgPrimary)
         if (drill.choices.isEmpty()) {
             Text(
-                drill.emptyReason ?: "这个考点还没有可用的题",
+                drill.emptyReason
+                    ?: drill.lastError?.let { if (it.startsWith("出题失败")) it else "出题失败：$it" }
+                    ?: "这个考点还没有可用的题",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.fgSecondary,
             )

@@ -165,6 +165,9 @@ internal fun CourseScreen(
     onGenerateExamDrills: (() -> Unit)? = null,
     displayBookTitle: (bookId: String, stored: String) -> String = { _, stored -> sanitizeDisplayTitle(stored) },
     drillProgress: ExamDrillProgress? = null,
+    onGenerateExamPointDrill: ((CourseTopicEntry) -> Unit)? = null,
+    activeDrillTopicIds: Set<String> = emptySet(),
+    pointDrillErrors: Map<String, String> = emptyMap(),
 ) {
     val colors = CoachTheme.colors
     val isExam = detail.isExam
@@ -393,6 +396,9 @@ internal fun CourseScreen(
                     onPractice = onOpenTopic,
                     onGenerateExamDrills = onGenerateExamDrills,
                     drillProgress = drillProgress,
+                    onGenerateExamPointDrill = onGenerateExamPointDrill,
+                    activeDrillTopicIds = activeDrillTopicIds,
+                    pointDrillErrors = pointDrillErrors,
                 )
 
                 // Visible, editable record of the user's exam & syllabus answers

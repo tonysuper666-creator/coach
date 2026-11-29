@@ -941,9 +941,11 @@ internal object CourseStore {
                         val tid = rows.getString(1)
                         val weekLabel = rows.getString(2)
                         val status = CourseTopicStatus.fromWire(rows.getString(5))
+                        val rawPackJson = rows.getString(8)
                         val packHash = rows.getString(9)
-                        val decodedPack = CourseJson.decodeTopicPack(rows.getString(8), fromStorage = true)
+                        val decodedPack = CourseJson.decodeTopicPack(rawPackJson, fromStorage = true)
                             ?.takeIf { packHash.isNullOrBlank() || it.generatedFromHash.isBlank() || it.generatedFromHash == packHash }
+                        val hasUnreadableLegacyPack = !rawPackJson.isNullOrBlank() && decodedPack == null
                         val draft = CourseJson.decodePracticeDraft(rows.getString(10), tid)
                         val userLocked = rows.getInt(6) == 1
                         val sources = sourcesByTopic[tid].orEmpty()
@@ -969,6 +971,7 @@ internal object CourseStore {
                                 practiceDraft = draft,
                                 masteryState = mastery,
                                 updatedAt = rows.getLong(12),
+                                hasUnreadableLegacyPack = hasUnreadableLegacyPack,
                             ),
                         )
                     }

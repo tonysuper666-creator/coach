@@ -270,6 +270,7 @@ internal data class CourseTopicEntry(
     val practiceDraft: CourseTopicPracticeDraft? = null,
     val masteryState: String = "UNSTARTED",
     val updatedAt: Long = 0L,
+    val hasUnreadableLegacyPack: Boolean = false,
 )
 
 /**

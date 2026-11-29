@@ -10,18 +10,22 @@ import com.coach.client.PairedCredentials
 import com.coach.desktop.DesktopIdentity
 import com.coach.ui.CoachTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.nio.file.Files
+import java.time.LocalDate
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
@@ -395,6 +399,316 @@ class ExamPointDrillLocalTest {
                 onNodeWithText("《Sociology 2e》：材料只有目录页，无法出题", substring = true).assertIsDisplayed()
                 onNodeWithText("《Introductory Statistics》：上游分片超时", substring = true).assertIsDisplayed()
             }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun classifyQuestionStateDistinguishesFourStatesIncludingLegacyPackFromSqlite() {
+        val dir = Files.createTempDirectory("coach-drill-four-states-")
+        try {
+            val lib = TextbookLibrary(dir.resolve("lib"), lazyPdfExtras = false)
+            val terms = listOf("Tidal locking", "Lunar phase", "Axial tilt", "Solar wind", "Orbital period")
+            val tbFile = dir.resolve("Astro-Textbook.md")
+            Files.writeString(tbFile, terms.joinToString("\n\n") { "$it: Textbook definition of $it for exam study." })
+            val slideFile = dir.resolve("Week1-Slides.md")
+            Files.writeString(slideFile, terms.joinToString("\n\n") { "Week 1 slides discuss $it in detail." })
+            val tbBook = lib.stageBookImport(tbFile).book
+            val slideBook = lib.stageBookImport(slideFile).book
+            val courseId = lib.withCourseDatabase { db ->
+                val (cid, _) = CourseStore.createCourse(
+                    db,
+                    "Astronomy",
+                    CourseExamProfile(examEnabled = true),
+                    listOf(tbBook.id, slideBook.id),
+                )
+                CourseAutoAligner.alignLocally(db, cid)
+                cid
+            }
+            val initialPoints = lib.courseDetail(courseId).examinableTopics
+                .filter { it.weekLabel == CourseExamPoints.LABEL }
+            assertTrue(initialPoints.size >= 5, "Expected >= 5 exam points, got ${initialPoints.size}")
+            val pReady = initialPoints[0]
+            val pNever = initialPoints[1]
+            val pDropped = initialPoints[2]
+            val pLegacyPack = initialPoints[3]
+            val pLegacyDrill = initialPoints[4]
+
+            val readyDrill = sample(choices = 3, missing = 0).copy(checked = 3, agreed = 3, generationVersion = 2)
+            val droppedDrill = sample(choices = 0, missing = 3).copy(
+                essay = null, checked = 3, agreed = 0,
+                discards = mapOf("answer_mismatch" to 3),
+                emptyReason = "核对全部拒掉（答案不一致）",
+                generationVersion = 2,
+            )
+            val legacyEmptyDrill = ExamPointDrill(
+                choices = emptyList(), essay = null, missingChoices = 3, essayMissing = false,
+                discards = emptyMap(), checked = 0, agreed = 0, emptyReason = null, generationVersion = 1,
+            )
+
+            lib.withCourseDatabase { db ->
+                CourseStore.saveTopicPack(db, pReady.topicId, CourseTopicPack(pReady.topicId, "s", "", drill = readyDrill), pReady.packSourcesHash.orEmpty())
+                CourseStore.saveTopicPack(db, pDropped.topicId, CourseTopicPack(pDropped.topicId, "s", "", drill = droppedDrill), pDropped.packSourcesHash.orEmpty())
+                CourseStore.saveTopicPack(db, pLegacyDrill.topicId, CourseTopicPack(pLegacyDrill.topicId, "s", "", drill = legacyEmptyDrill), pLegacyDrill.packSourcesHash.orEmpty())
+                // Simulate pre-textbook-first legacy pack JSON stored in SQLite
+                db.prepareStatement("UPDATE course_topics SET pack_payload_json=? WHERE topic_id=?").use { sql ->
+                    sql.setString(1, """{"topicId":"${pLegacyPack.topicId}","summary":"old schema"}""")
+                    sql.setString(2, pLegacyPack.topicId)
+                    sql.executeUpdate()
+                }
+            }
+
+            val reloaded = lib.courseDetail(courseId).examinableTopics.associateBy { it.topicId }
+
+            val readyState = ExamPointDrillLocal.classifyQuestionState(reloaded.getValue(pReady.topicId))
+            assertEquals(ExamPointQuestionState.HAS_QUESTIONS, readyState.state)
+            assertEquals(3, readyState.verifiedChoiceCount)
+            assertTrue(readyState.statusText.contains("3 道单选"))
+            assertFalse(readyState.showReadFirst)
+
+            val neverState = ExamPointDrillLocal.classifyQuestionState(reloaded.getValue(pNever.topicId))
+            assertEquals(ExamPointQuestionState.NEVER_GENERATED, neverState.state)
+            assertEquals("还没出题", neverState.statusText)
+            assertTrue(neverState.showReadFirst)
+            assertEquals("生成题目", neverState.actionLabel)
+
+            val droppedState = ExamPointDrillLocal.classifyQuestionState(reloaded.getValue(pDropped.topicId))
+            assertEquals(ExamPointQuestionState.DROPPED_OR_FAILED, droppedState.state)
+            assertTrue(droppedState.statusText.contains("核对全部拒掉"))
+            assertTrue(droppedState.showReadFirst)
+            assertEquals("重试出题", droppedState.actionLabel)
+
+            val legacyPackEntry = reloaded.getValue(pLegacyPack.topicId)
+            assertTrue(legacyPackEntry.hasUnreadableLegacyPack)
+            val legacyPackState = ExamPointDrillLocal.classifyQuestionState(legacyPackEntry)
+            assertEquals(ExamPointQuestionState.UNKNOWN_LEGACY, legacyPackState.state)
+            assertEquals("暂无题", legacyPackState.statusText)
+            assertTrue(legacyPackState.showReadFirst)
+
+            val legacyDrillState = ExamPointDrillLocal.classifyQuestionState(reloaded.getValue(pLegacyDrill.topicId))
+            assertEquals(ExamPointQuestionState.UNKNOWN_LEGACY, legacyDrillState.state)
+            assertEquals("暂无题", legacyDrillState.statusText)
+            assertTrue(legacyDrillState.showReadFirst)
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun singlePointGenerateRetryDeduplicatesClicksAndPreservesOtherPointsScheduleAndExistingQuestions() = runBlocking {
+        val dir = Files.createTempDirectory("coach-drill-single-point-")
+        try {
+            val libDir = dir.resolve("lib")
+            val library = TextbookLibrary(libDir, lazyPdfExtras = false)
+            val terms = listOf("Tidal locking", "Lunar phase", "Axial tilt", "Solar wind")
+            val tbFile = dir.resolve("Astro-Textbook.md")
+            Files.writeString(tbFile, terms.joinToString("\n\n") { "$it: A synthetic textbook explanation of $it in detail." })
+            val slideFile = dir.resolve("Week1-Slides.md")
+            Files.writeString(slideFile, terms.joinToString("\n\n") { "Week 1 slides discuss $it." })
+            val tbBook = library.stageBookImport(tbFile).book
+            val slideBook = library.stageBookImport(slideFile).book
+            val today = LocalDate.of(2026, 12, 1)
+            val examDate = LocalDate.of(2026, 12, 20)
+            val courseId = library.withCourseDatabase { db ->
+                val (cid, _) = CourseStore.createCourse(
+                    db,
+                    "Synthetic Astronomy",
+                    CourseExamProfile(examEnabled = true, examDate = examDate.toString()),
+                    listOf(tbBook.id, slideBook.id),
+                )
+                CourseAutoAligner.alignLocally(db, cid)
+                cid
+            }
+
+            fun makeVerifiedDrill(title: String, count: Int): ExamPointDrill {
+                val quoteText = "$title: A synthetic textbook explanation of $title in detail."
+                val cit = CourseCitationRef(tbBook.id, tbBook.title, CourseMaterialRole.CORE_TEXTBOOK, 1, 0, quoteText.length, quote = quoteText)
+                val rows = (1..count).map { i ->
+                    TeachingChoice(
+                        id = "c$i",
+                        stem = "Question $i about $title?",
+                        options = listOf("A", "B", "C", "D").map { l ->
+                            TeachingChoiceOption(l, "Opt $l", l == "A", "Reason $l", cit)
+                        },
+                    )
+                }
+                return ExamPointDrill(
+                    choices = rows,
+                    essay = null,
+                    missingChoices = (3 - count).coerceAtLeast(0),
+                    essayMissing = false,
+                    discards = emptyMap(),
+                    checked = count,
+                    agreed = count,
+                    emptyReason = if (count == 0) "核对全部拒掉" else null,
+                    generationVersion = 2,
+                )
+            }
+
+            val points = library.courseDetail(courseId).examinableTopics
+                .filter { it.weekLabel == CourseExamPoints.LABEL }
+            assertEquals(4, points.size)
+            val pointA = points[0] // starts with 3 verified questions
+            val pointB = points[1] // starts NEVER_GENERATED -> fail -> retry -> succeed
+            val pointC = points[2] // starts DROPPED_OR_FAILED -> concurrent duplicate clicks -> 1 request
+
+            library.withCourseDatabase { db ->
+                CourseStore.saveTopicPack(
+                    db,
+                    pointA.topicId,
+                    CourseTopicPack(pointA.topicId, "s", "", drill = makeVerifiedDrill(pointA.title, 3)),
+                    pointA.packSourcesHash.orEmpty(),
+                )
+                CourseStore.saveTopicPack(
+                    db,
+                    pointC.topicId,
+                    CourseTopicPack(pointC.topicId, "s", "", drill = makeVerifiedDrill(pointC.title, 0).copy(checked = 2, discards = mapOf("answer_mismatch" to 2))),
+                    pointC.packSourcesHash.orEmpty(),
+                )
+                ExamDailyStateStore.writeMinutes(db, ExamDailyStateStore.SHARED_BUDGET_ID, 60)
+                ExamDailyStateStore.mergePins(db, courseId, listOf(ExamTaskPin(pointA.topicId, today)))
+            }
+
+            val beforePins = library.withCourseDatabase { db -> ExamDailyStateStore.read(db, courseId) }
+            val beforeScheduleIds = ExamDailyHome.loadDay(library, today)!!.today.courses.single().lines.size
+            val beforePointAChoices = library.courseDetail(courseId).examinableTopics.single { it.topicId == pointA.topicId }.pack!!.drill!!.choices
+            val beforeCountdownOrder = library.courseDetail(courseId).countdownPlan?.rankedTopics?.map { it.topicId }
+
+            val controller = TextbookController(library)
+            controller.openCourse(courseId)
+
+            // 1. Failure on pointB -> transitions to DROPPED_OR_FAILED, survives reopen, leaves pointA & schedule unchanged
+            val failExplainer = object : BookExplainer(library = library) {
+                init {
+                    identity = DesktopIdentity("http://127.0.0.1:18791", PairedCredentials("dev", "tok"))
+                    loaded = true
+                }
+                override suspend fun load() { loaded = true }
+                override suspend fun examPointDrill(input: JsonObject): CourseServerCallResult =
+                    CourseServerCallResult(null, "模型服务超时")
+            }
+            controller.generateExamPointDrill(courseId, pointB.topicId, failExplainer)
+
+            val reopenedAfterFail = TextbookLibrary(libDir, lazyPdfExtras = false)
+            val pointBAfterFail = reopenedAfterFail.courseDetail(courseId).examinableTopics.single { it.topicId == pointB.topicId }
+            val pointBFailDisplay = ExamPointDrillLocal.classifyQuestionState(pointBAfterFail)
+            assertEquals(ExamPointQuestionState.DROPPED_OR_FAILED, pointBFailDisplay.state)
+            assertTrue(pointBFailDisplay.statusText.contains("模型服务超时"))
+            assertEquals("重试出题", pointBFailDisplay.actionLabel)
+            assertFalse(ExamPointDrillLocal.isCompleted(pointBAfterFail), "Failed point must remain retryable in bulk too")
+
+            // 2. Retry on pointB -> sends retryAttempt=1, succeeds with 3 verified choices, pointA & schedule unchanged
+            val observedRetryAttempts = mutableListOf<Int>()
+            val successExplainer = object : BookExplainer(library = library) {
+                init {
+                    identity = DesktopIdentity("http://127.0.0.1:18791", PairedCredentials("dev", "tok"))
+                    loaded = true
+                }
+                override suspend fun load() { loaded = true }
+                override suspend fun examPointDrill(input: JsonObject): CourseServerCallResult {
+                    observedRetryAttempts += (input["retryAttempt"] as? kotlinx.serialization.json.JsonPrimitive)?.intOrNull ?: 0
+                    val title = (input["topicTitle"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                    return CourseServerCallResult(ExamPointDrillLocal.encode(makeVerifiedDrill(title, 3)), null)
+                }
+            }
+            controller.generateExamPointDrill(courseId, pointB.topicId, successExplainer)
+            assertEquals(listOf(1), observedRetryAttempts)
+
+            val afterRetryDetail = library.courseDetail(courseId)
+            val pointBAfterRetry = afterRetryDetail.examinableTopics.single { it.topicId == pointB.topicId }
+            val pointBReady = ExamPointDrillLocal.classifyQuestionState(pointBAfterRetry)
+            assertEquals(ExamPointQuestionState.HAS_QUESTIONS, pointBReady.state)
+            assertEquals(3, pointBReady.verifiedChoiceCount)
+            assertTrue(pointBReady.statusText.contains("3 道单选"))
+
+            // Other points' questions and schedule are completely unchanged
+            val pointAAfterRetry = afterRetryDetail.examinableTopics.single { it.topicId == pointA.topicId }
+            assertEquals(beforePointAChoices, pointAAfterRetry.pack!!.drill!!.choices)
+            assertEquals(beforePins, library.withCourseDatabase { db -> ExamDailyStateStore.read(db, courseId) })
+            assertEquals(beforeCountdownOrder, afterRetryDetail.countdownPlan?.rankedTopics?.map { it.topicId })
+            assertEquals(beforeScheduleIds, ExamDailyHome.loadDay(library, today)!!.today.courses.single().lines.size)
+
+            // 3. Duplicate rapid clicks on pointC -> deduplicated to exactly 1 server call
+            val gate = CompletableDeferred<Unit>()
+            val started = CompletableDeferred<Unit>()
+            val callCount = AtomicInteger(0)
+            val dedupExplainer = object : BookExplainer(library = library) {
+                init {
+                    identity = DesktopIdentity("http://127.0.0.1:18791", PairedCredentials("dev", "tok"))
+                    loaded = true
+                }
+                override suspend fun load() { loaded = true }
+                override suspend fun examPointDrill(input: JsonObject): CourseServerCallResult {
+                    callCount.incrementAndGet()
+                    started.complete(Unit)
+                    gate.await()
+                    val title = (input["topicTitle"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                    return CourseServerCallResult(ExamPointDrillLocal.encode(makeVerifiedDrill(title, 2)), null)
+                }
+            }
+            val jobs = (1..3).map { idx ->
+                launch {
+                    if (idx > 1) started.await()
+                    controller.generateExamPointDrill(courseId, pointC.topicId, dedupExplainer)
+                }
+            }
+            started.await()
+            assertTrue(pointC.topicId in controller.state.value.activeExamDrillTopicIds)
+            delay(50)
+            gate.complete(Unit)
+            jobs.joinAll()
+
+            assertEquals(1, callCount.get(), "Duplicate clicks on the same point must issue only one request")
+            assertFalse(pointC.topicId in controller.state.value.activeExamDrillTopicIds)
+            val pointCAfter = library.courseDetail(courseId).examinableTopics.single { it.topicId == pointC.topicId }
+            assertEquals(2, pointCAfter.pack!!.drill!!.choices.size)
+
+            // 4. Existing questions on pointA must NEVER decrease on failure, fewer choices, or all-dropped response
+            controller.generateExamPointDrill(courseId, pointA.topicId, failExplainer)
+            assertEquals(3, library.courseDetail(courseId).examinableTopics.single { it.topicId == pointA.topicId }.pack!!.drill!!.choices.size)
+
+            val fewerExplainer = object : BookExplainer(library = library) {
+                init {
+                    identity = DesktopIdentity("http://127.0.0.1:18791", PairedCredentials("dev", "tok"))
+                    loaded = true
+                }
+                override suspend fun load() { loaded = true }
+                override suspend fun examPointDrill(input: JsonObject): CourseServerCallResult {
+                    val title = (input["topicTitle"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                    return CourseServerCallResult(ExamPointDrillLocal.encode(makeVerifiedDrill(title, 1)), null)
+                }
+            }
+            controller.generateExamPointDrill(courseId, pointA.topicId, fewerExplainer)
+            assertEquals(3, library.courseDetail(courseId).examinableTopics.single { it.topicId == pointA.topicId }.pack!!.drill!!.choices.size)
+
+            val droppedExplainer = object : BookExplainer(library = library) {
+                init {
+                    identity = DesktopIdentity("http://127.0.0.1:18791", PairedCredentials("dev", "tok"))
+                    loaded = true
+                }
+                override suspend fun load() { loaded = true }
+                override suspend fun examPointDrill(input: JsonObject): CourseServerCallResult {
+                    val title = (input["topicTitle"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                    return CourseServerCallResult(ExamPointDrillLocal.encode(makeVerifiedDrill(title, 0)), null)
+                }
+            }
+            controller.generateExamPointDrill(courseId, pointA.topicId, droppedExplainer)
+            assertEquals(3, library.courseDetail(courseId).examinableTopics.single { it.topicId == pointA.topicId }.pack!!.drill!!.choices.size)
+
+            val moreExplainer = object : BookExplainer(library = library) {
+                init {
+                    identity = DesktopIdentity("http://127.0.0.1:18791", PairedCredentials("dev", "tok"))
+                    loaded = true
+                }
+                override suspend fun load() { loaded = true }
+                override suspend fun examPointDrill(input: JsonObject): CourseServerCallResult {
+                    val title = (input["topicTitle"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                    return CourseServerCallResult(ExamPointDrillLocal.encode(makeVerifiedDrill(title, 4)), null)
+                }
+            }
+            controller.generateExamPointDrill(courseId, pointA.topicId, moreExplainer)
+            assertEquals(4, library.courseDetail(courseId).examinableTopics.single { it.topicId == pointA.topicId }.pack!!.drill!!.choices.size)
         } finally {
             dir.toFile().deleteRecursively()
         }

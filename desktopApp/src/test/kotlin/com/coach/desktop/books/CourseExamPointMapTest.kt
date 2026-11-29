@@ -7,8 +7,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -126,6 +128,136 @@ class CourseExamPointMapTest {
             onNodeWithTag("exam-point-drill-progress").assertIsDisplayed()
             onNodeWithText("出题进度：3/5 · 并行 4 路", useUnmergedTree = true).assertIsDisplayed()
             onNodeWithText("正在出题（3/5）…", useUnmergedTree = true).assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun examPointMapDistinguishesFourStatesPreservesReadFirstAndDisablesWhileInFlight() {
+        val quote = "Supply shifts when input costs fall."
+        val cit = CourseCitationRef("book", "教材", CourseMaterialRole.CORE_TEXTBOOK, 1, 0, quote.length, quote = quote)
+        val readyDrill = ExamPointDrill(
+            choices = (1..3).map { i ->
+                TeachingChoice("c$i", "Q$i?", listOf("A", "B", "C", "D").map {
+                    TeachingChoiceOption(it, "opt $it", it == "A", "why", cit)
+                })
+            },
+            essay = null, missingChoices = 0, essayMissing = false, discards = emptyMap(),
+            checked = 3, agreed = 3, emptyReason = null, generationVersion = 2,
+        )
+        val droppedDrill = ExamPointDrill(
+            choices = emptyList(), essay = null, missingChoices = 3, essayMissing = false,
+            discards = mapOf("answer_mismatch" to 3), checked = 3, agreed = 0,
+            emptyReason = "核对全部拒掉（答案不一致）", generationVersion = 2,
+        )
+        val legacyEmptyDrill = ExamPointDrill(
+            choices = emptyList(), essay = null, missingChoices = 3, essayMissing = false,
+            discards = emptyMap(), checked = 0, agreed = 0, emptyReason = null, generationVersion = 1,
+        )
+        val src = { id: String ->
+            listOf(CourseTopicSourceLink(id, "book", "教材", "pdf", CourseMaterialRole.CORE_TEXTBOOK, 1))
+        }
+        val points = listOf(
+            CourseTopicEntry(
+                topicId = "p-ready", collectionId = "course", weekLabel = CourseExamPoints.LABEL,
+                weekNum = null, ord = 0, title = "已有题考点", examStatus = CourseTopicStatus.EXAMINABLE,
+                userLocked = false, sources = src("p-ready"),
+                pack = CourseTopicPack("p-ready", "s", "", drill = readyDrill),
+            ),
+            CourseTopicEntry(
+                topicId = "p-never", collectionId = "course", weekLabel = CourseExamPoints.LABEL,
+                weekNum = null, ord = 1, title = "未生成考点", examStatus = CourseTopicStatus.EXAMINABLE,
+                userLocked = false, sources = src("p-never"),
+                pack = null,
+            ),
+            CourseTopicEntry(
+                topicId = "p-dropped", collectionId = "course", weekLabel = CourseExamPoints.LABEL,
+                weekNum = null, ord = 2, title = "核对丢弃考点", examStatus = CourseTopicStatus.EXAMINABLE,
+                userLocked = false, sources = src("p-dropped"),
+                pack = CourseTopicPack("p-dropped", "s", "", drill = droppedDrill),
+            ),
+            CourseTopicEntry(
+                topicId = "p-legacy-pack", collectionId = "course", weekLabel = CourseExamPoints.LABEL,
+                weekNum = null, ord = 3, title = "旧包未知考点", examStatus = CourseTopicStatus.EXAMINABLE,
+                userLocked = false, sources = src("p-legacy-pack"),
+                pack = null, hasUnreadableLegacyPack = true,
+            ),
+            CourseTopicEntry(
+                topicId = "p-legacy-drill", collectionId = "course", weekLabel = CourseExamPoints.LABEL,
+                weekNum = null, ord = 4, title = "旧空钻未知考点", examStatus = CourseTopicStatus.EXAMINABLE,
+                userLocked = false, sources = src("p-legacy-drill"),
+                pack = CourseTopicPack("p-legacy-drill", "s", "", drill = legacyEmptyDrill),
+            ),
+        )
+        val detail = CourseDetailSnapshot("course", "微观经济学", CourseExamProfile(examEnabled = true), emptyList(), points, emptyList(), emptyList())
+        val practiced = mutableListOf<String>()
+        val generated = mutableListOf<String>()
+
+        runSkikoComposeUiTest(size = Size(920f, 940f)) {
+            setContent {
+                CoachTheme(false) {
+                    Surface(modifier = Modifier.padding(16.dp)) {
+                        CourseExamPointMap(
+                            detail = detail,
+                            onRealign = {},
+                            onPractice = { practiced += it.topicId },
+                            onGenerateExamDrills = {},
+                            drillProgress = null,
+                            onGenerateExamPointDrill = { generated += it.topicId },
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+            // 1. HAS_QUESTIONS shows verified count, no read-first/generate buttons
+            onNodeWithTag("exam-map-status-p-ready", useUnmergedTree = true).assertTextContains("3 道单选")
+            onNodeWithTag("exam-map-read-p-ready", useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag("exam-map-generate-p-ready", useUnmergedTree = true).assertDoesNotExist()
+
+            // 2. NEVER_GENERATED shows 还没出题 + 先读这一节 + 生成题目
+            onNodeWithTag("exam-map-status-p-never", useUnmergedTree = true).assertTextContains("还没出题")
+            onNodeWithTag("exam-map-read-p-never").assertIsDisplayed().assertTextContains("先读这一节")
+            onNodeWithTag("exam-map-generate-p-never").assertTextContains("生成题目")
+
+            // 3. DROPPED_OR_FAILED shows rejection reason + 先读这一节 + 重试出题
+            onNodeWithTag("exam-map-status-p-dropped", useUnmergedTree = true).assertTextContains("核对全部拒掉", substring = true)
+            onNodeWithTag("exam-map-read-p-dropped").assertIsDisplayed().assertTextContains("先读这一节")
+            onNodeWithTag("exam-map-generate-p-dropped").assertTextContains("重试出题")
+
+            // 4. UNKNOWN_LEGACY (both unreadable legacy pack & empty legacy drill) shows 暂无题 + 先读这一节
+            onNodeWithTag("exam-map-status-p-legacy-pack", useUnmergedTree = true).assertTextContains("暂无题")
+            onNodeWithTag("exam-map-read-p-legacy-pack").assertIsDisplayed().assertTextContains("先读这一节")
+            onNodeWithTag("exam-map-status-p-legacy-drill", useUnmergedTree = true).assertTextContains("暂无题")
+            onNodeWithTag("exam-map-read-p-legacy-drill").assertIsDisplayed().assertTextContains("先读这一节")
+
+            onNodeWithTag("exam-map-read-p-legacy-pack").performClick()
+            onNodeWithTag("exam-map-generate-p-never").performClick()
+            onNodeWithTag("exam-map-generate-p-dropped").performClick()
+            assertEquals(listOf("p-legacy-pack"), practiced)
+            assertEquals(listOf("p-never", "p-dropped"), generated)
+        }
+
+        // In-flight single-point state disables both that point's button and the bulk button
+        runSkikoComposeUiTest(size = Size(920f, 940f)) {
+            setContent {
+                CoachTheme(false) {
+                    Surface(modifier = Modifier.padding(16.dp)) {
+                        CourseExamPointMap(
+                            detail = detail,
+                            onRealign = {},
+                            onPractice = {},
+                            onGenerateExamDrills = {},
+                            drillProgress = null,
+                            onGenerateExamPointDrill = {},
+                            activeDrillTopicIds = setOf("p-never"),
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+            onNodeWithTag("exam-map-generate-p-never")
+                .assertTextContains("正在出题…")
+                .assertIsNotEnabled()
+            onNodeWithTag("exam-point-drill-generate").assertIsNotEnabled()
         }
     }
 }

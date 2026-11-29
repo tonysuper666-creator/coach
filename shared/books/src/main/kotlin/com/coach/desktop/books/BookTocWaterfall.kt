@@ -73,7 +73,7 @@ internal object BookTocWaterfall {
         RegexOption.IGNORE_CASE,
     )
     private val PUBLICATION_NOTE_TITLE = Regex(
-        """^(?:Author\s+Contributions?|Funding\s+Statement|Data\s+Availability\s+Statement|Ethics\s+Statement|Supporting\s+Information|Supplementary\s+Material|Generative\s+AI\s+Statement|Publisher[’']s\s+Note)$""",
+        """^(?:Author\s+Contributions?|Funding\s+Statement|Data\s+Availability\s+Statement|Ethics\s+Statement|Supporting\s+Information|Supplementary\s+Material|Generative\s+[A]I\s+Statement|Publisher[’']s\s+Note)$""",
         RegexOption.IGNORE_CASE,
     )
     private val REFERENCE_LIST_TITLE = Regex(

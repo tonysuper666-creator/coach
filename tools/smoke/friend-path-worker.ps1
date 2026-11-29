@@ -1737,8 +1737,7 @@ function Click-Step2ImportPoint([int]$screenX, [int]$screenY) {
 function Open-Step2ImportMenu($lines, [int]$attempt) {
     $settings = Find-Text $lines '设置'
     if (-not $settings -or -not (Test-Step2Home $lines)) { return }
-    $dpi = [WD]::GetDpiForWindow($script:Win)
-    $scale = [Math]::Max(1, $dpi / 96.0)
+    $scale = Get-WindowDpiScale
     # The add control sits just left of Settings. Its popup belongs to a separate
     # window, so keep the same foreground lease until the item has been clicked.
     Invoke-ForegroundStep -InjectsInput -Action {

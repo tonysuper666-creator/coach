@@ -1017,16 +1017,42 @@ internal object CourseAutoAligner {
                 }
                 return (if (hasHeadingOrDef) 100 else 0) + mentions
             }
-            val textbookTop = candidateBlocks
-                .filter { it.first.role == CourseMaterialRole.CORE_TEXTBOOK }
-                .sortedByDescending { score(it.third) }
-                .take(20)
-                .sortedWith(compareBy({ it.first.bookId }, { it.second }))
-            val otherTop = candidateBlocks
-                .filter { it.first.role != CourseMaterialRole.CORE_TEXTBOOK }
-                .sortedByDescending { score(it.third) }
-                .take(8)
-                .sortedWith(compareBy({ it.first.authorityRank }, { it.first.bookId }, { it.second }))
+            fun selectBalanced(
+                candidates: List<Triple<CourseTopicSourceLink, Int, String>>,
+                baseLimit: Int,
+            ): List<Triple<CourseTopicSourceLink, Int, String>> {
+                if (candidates.isEmpty()) return emptyList()
+                val byBook = candidates.groupBy { it.first.bookId }
+                    .mapValues { (_, list) -> ArrayDeque(list.sortedByDescending { score(it.third) }) }
+                val bookOrder = byBook.entries
+                    .sortedWith(
+                        compareByDescending<Map.Entry<String, ArrayDeque<Triple<CourseTopicSourceLink, Int, String>>>> {
+                            score(it.value.first().third)
+                        }.thenBy { it.key },
+                    )
+                    .map { it.key }
+                val limit = maxOf(baseLimit, bookOrder.size)
+                val out = ArrayList<Triple<CourseTopicSourceLink, Int, String>>(minOf(limit, candidates.size))
+                var progress = true
+                while (out.size < limit && progress) {
+                    progress = false
+                    for (bid in bookOrder) {
+                        if (out.size >= limit) break
+                        val next = byBook[bid]?.removeFirstOrNull() ?: continue
+                        out += next
+                        progress = true
+                    }
+                }
+                return out
+            }
+            val textbookTop = selectBalanced(
+                candidateBlocks.filter { it.first.role == CourseMaterialRole.CORE_TEXTBOOK },
+                baseLimit = 20,
+            ).sortedWith(compareBy({ it.first.bookId }, { it.second }))
+            val otherTop = selectBalanced(
+                candidateBlocks.filter { it.first.role != CourseMaterialRole.CORE_TEXTBOOK },
+                baseLimit = 8,
+            ).sortedWith(compareBy({ it.first.authorityRank }, { it.first.bookId }, { it.second }))
             textbookTop + otherTop
         } else {
             candidateBlocks

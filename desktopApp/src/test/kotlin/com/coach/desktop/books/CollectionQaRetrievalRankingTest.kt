@@ -368,4 +368,157 @@ class CollectionQaRetrievalRankingTest {
             root.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun virtualReadLibraryCoversPagesBeyond33WithoutReadingAdvanceAndHandlesPhysicsWorkAndEconOpportunityCost() {
+        val root = Files.createTempDirectory("coach-ton2013-beyond33-")
+        try {
+            val lib = TextbookLibrary(root.resolve("lib"))
+            val physicsPages = (1..300).map { p ->
+                when (p) {
+                    3 -> "Contents\n1.1 Mechanics Overview ........ 15\n7.1 Mechanical Work Basics ........ 279\n7.2 Moving Objects ........ 285\n8.1 Collisions ........ 310\n9.1 Torque ........ 340"
+                    18 -> "# Chapter 1 Orientation\nStudents work together in lab teams and work through practice worksheets."
+                    279 -> "# 7.1 Mechanical Work Basics\nMechanical work is defined as pushing a heavy crate across a level floor so a steady force shifts it through a measured displacement, transferring energy counted in joules (J)."
+                    299 -> "Index\nacceleration, 42, 45\nenergy, 279, 280, 285\nforce, 120, 279\nwork, 279, 280, 281, 282\nwork-energy rule, 285\nvelocity, 40"
+                    else -> "General synthetic mechanics notes on page $p about clocks, rulers, and trajectories."
+                }
+            }
+            val physics = lib.importBook(
+                root.resolve("synthetic-physics.md").also {
+                    Files.writeString(it, physicsPages.joinToString("\n\u000c\n"))
+                },
+            )
+            val econPages = (1..120).map { p ->
+                when (p) {
+                    2 -> "Contents\n1.1 Tradeoffs Overview ........ 19\n2.1 Everyday Choices ........ 38\n2.2 Comparing Options ........ 39\n3.1 Market Prices ........ 60\n4.1 Responsiveness ........ 95"
+                    20 -> "# Chapter 1 Orientation\nHouseholds plan monthly budgets when time and money are scarce."
+                    38 -> "# 2.1 Everyday Choices\nOpportunity cost is defined as the next-best option a person gives up when choosing one plan over another, such as lost wages from skipping a shift to study."
+                    119 -> "Index\nbudget line, 37, 38\ndemand, 60, 61\nopportunity cost, 38, 39, 40, 41\nscarcity, 20, 38\nsupply, 62, 63\nutility, 42"
+                    else -> "General synthetic trade notes on page $p about bakers, farms, and shops."
+                }
+            }
+            val econ = lib.importBook(
+                root.resolve("synthetic-economics.md").also {
+                    Files.writeString(it, econPages.joinToString("\n\u000c\n"))
+                },
+            )
+
+            // Explicitly keep readingPage within the first 20 pages (simulating freshly imported textbooks).
+            lib.save(physics.copy(readingPage = 20))
+            lib.save(econ.copy(readingPage = 20))
+
+            // 1. Physics "功" (p279) must be retrieved beyond p33 and beat p18/TOC/Index
+            for (q in listOf("物理中的功是什么？", "功的定义是什么？", "什么是功？", "What is mechanical work?")) {
+                val bundle = CollectionQaRetriever.retrieve(lib, CollectionQaVirtualCollections.READ_LIBRARY_ID, q, currentBookId = physics.id)
+                assertTrue(bundle.blocks.isNotEmpty(), "Expected blocks for physics query '$q'")
+                assertEquals(279, bundle.blocks.first().page, "Expected physics p.279 at rank #1 for '$q', got ${bundle.blocks.map { it.page }}")
+            }
+
+            // 2. Economics "机会成本" (p38) must be retrieved beyond p33 and beat TOC/Index
+            for (q in listOf("什么是机会成本？", "机会成本的定义", "What is opportunity cost?")) {
+                val bundle = CollectionQaRetriever.retrieve(lib, CollectionQaVirtualCollections.READ_LIBRARY_ID, q, currentBookId = econ.id)
+                assertTrue(bundle.blocks.isNotEmpty(), "Expected blocks for econ query '$q'")
+                assertEquals(38, bundle.blocks.first().page, "Expected econ p.38 at rank #1 for '$q', got ${bundle.blocks.map { it.page }}")
+            }
+
+            // 3. Common compound "功能" must NOT falsely expand to physics "work"
+            val compoundBundle = CollectionQaRetriever.retrieve(lib, CollectionQaVirtualCollections.READ_LIBRARY_ID, "这个系统的功能是什么？", currentBookId = physics.id)
+            assertTrue(compoundBundle.blocks.isEmpty(), "Expected '功能' not to falsely match English physics 'work', got ${compoundBundle.blocks.map { it.page }}")
+
+            // 4. Out-of-book question still returns 0 blocks (refusal preserved)
+            val outBundle = CollectionQaRetriever.retrieve(lib, CollectionQaVirtualCollections.READ_LIBRARY_ID, "2043 年虚构的 ZYXQ-7741 电池容量是多少毫安时？", currentBookId = physics.id)
+            assertTrue(outBundle.blocks.isEmpty(), "Out-of-book query must retrieve 0 blocks")
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun unreadNovelEndingStaysHiddenWhenAnotherBookIsUnclassified() {
+        val root = Files.createTempDirectory("coach-ton2013-fiction-mixed-")
+        try {
+            val lib = TextbookLibrary(root.resolve("lib"), todayCardEnabled = false)
+            val novelPages = (1..60).map { page ->
+                if (page == 60) "# Epilogue\nThe obsidian coronation reveals the secret identity of the heir."
+                else "# Part $page\nThe townspeople gather to watch the afternoon parade."
+            }
+            val novel = lib.importBook(
+                root.resolve("novel.md").also { Files.writeString(it, novelPages.joinToString("\n\u000c\n")) },
+            )
+            val textbookPages = (1..50).map { page ->
+                if (page == 42) "# Chapter 4\nOpportunity cost is defined as the next-best alternative forgone."
+                else "# Section $page\nGeneral textbook discussion on page $page."
+            }
+            val plain = lib.importBook(
+                root.resolve("plain.md").also { Files.writeString(it, textbookPages.joinToString("\n\u000c\n")) },
+            )
+            Files.writeString(
+                lib.directory.resolve(ForcedFileBookStanceSource.FILE_NAME),
+                """{"${novel.id}":{"defaultStance":"original","guards":["fiction"]}}""",
+            )
+            lib.save(novel.copy(readingPage = 2))
+            lib.saveReadSpot(novel.id, 2, 0)
+            lib.save(plain.copy(readingPage = 1))
+
+            // Mixed library: novel is classified as FICTION (readThroughPage=2) while plain is unclassified.
+            val novelBundle = CollectionQaRetriever.retrieve(
+                lib, CollectionQaVirtualCollections.READ_LIBRARY_ID, "What is the obsidian coronation?", currentBookId = novel.id,
+            )
+            assertFalse(novelBundle.allStancesDetermined)
+            assertTrue(novelBundle.blocks.none { it.bookId == novel.id && it.page > 2 },
+                "Fiction book read to page 2 must never leak page 60: ${novelBundle.blocks.map { it.page }}")
+
+            // Meanwhile the unclassified textbook in the same library still searches beyond page 33!
+            val plainBundle = CollectionQaRetriever.retrieve(
+                lib, CollectionQaVirtualCollections.READ_LIBRARY_ID, "什么是机会成本？", currentBookId = plain.id,
+            )
+            assertFalse(plainBundle.allStancesDetermined)
+            assertTrue(plainBundle.blocks.any { it.bookId == plain.id && it.page == 42 },
+                "Non-fiction book must still retrieve p.42, got ${plainBundle.blocks.map { it.page }}")
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun realOpenStaxPhysicsWorkAndEconomicsOpportunityCostRetrieveBodyPagesBeyond33() {
+        val envCorpus = System.getenv("COACH_MAP_PUBLIC_CORPUS")
+        assumeTrue("Set COACH_MAP_PUBLIC_CORPUS to run real OpenStax PDF retrieval check", !envCorpus.isNullOrBlank())
+        val textbooksDir = Path.of(envCorpus, "textbooks")
+        val physicsPdf = textbooksDir.resolve("openstax-college-physics/college-physics.pdf")
+        val econPdf = textbooksDir.resolve("openstax-economics-2e/principles-of-economics-2e.pdf")
+        assumeTrue("Requires local OpenStax physics & economics PDFs", Files.isRegularFile(physicsPdf) && Files.isRegularFile(econPdf))
+
+        val root = Files.createTempDirectory("coach-ton2013-openstax-")
+        try {
+            val lib = TextbookLibrary(root.resolve("lib"), ocr = BookOcr { _, _ -> "" }, streamPdfExtras = true, lazyPdfExtras = true)
+            val econStaged = lib.stageBookImportTier0(econPdf)
+            val econ = lib.indexBookTier1(econStaged.book.id)
+            val physicsStaged = lib.stageBookImportTier0(physicsPdf)
+            val physics = lib.indexBookTier1(physicsStaged.book.id)
+
+            // Do NOT advance readingPage — keep default initial import readingPage (~p15-p33)!
+            assertTrue(econ.readingPage <= 33, "Expected default econ readingPage <= 33, got ${econ.readingPage}")
+            assertTrue(physics.readingPage <= 33, "Expected default physics readingPage <= 33, got ${physics.readingPage}")
+
+            for (q in listOf("什么是机会成本？", "What is opportunity cost?")) {
+                val bundle = CollectionQaRetriever.retrieve(lib, CollectionQaVirtualCollections.READ_LIBRARY_ID, q, currentBookId = econ.id)
+                val pages = bundle.blocks.map { it.page }
+                assertTrue(bundle.blocks.isNotEmpty(), "Expected blocks for OpenStax Economics '$q'")
+                assertTrue(pages.any { it in 35..50 }, "Expected Economics opportunity cost body page near p38 for '$q', got $pages")
+            }
+
+            for (q in listOf("物理中的功是什么？", "功的定义", "What is the scientific definition of work?")) {
+                val bundle = CollectionQaRetriever.retrieve(lib, CollectionQaVirtualCollections.READ_LIBRARY_ID, q, currentBookId = physics.id)
+                val pages = bundle.blocks.map { it.page }
+                assertTrue(bundle.blocks.isNotEmpty(), "Expected blocks for OpenStax Physics '$q'")
+                assertTrue(pages.any { it in 270..295 }, "Expected Physics work body page near p279 for '$q', got $pages")
+            }
+
+            val outBundle = CollectionQaRetriever.retrieve(lib, CollectionQaVirtualCollections.READ_LIBRARY_ID, "2043 年虚构的 ZYXQ-7741 电池容量是多少毫安时？", currentBookId = physics.id)
+            assertTrue(outBundle.blocks.isEmpty(), "Out-of-book query on OpenStax must retrieve 0 blocks")
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
 }

@@ -99,6 +99,22 @@ internal object CollectionQaRetriever {
     private val boilerplateRegex = Regex(
         """(?i)(?:project\s+gutenberg|www\.gutenberg\.org|ebook\s+is\s+for\s+the\s+use\s+of|terms\s+of\s+the\s+project\s+gutenberg|end\s+of\s+(?:the\s+)?project\s+gutenberg|defect\s+in\s+this\s+electronic\s+work|full\s+project\s+gutenberg\s+license|limited\s+warranty\s+and\s+disclaimer\s+of\s+damages)""",
     )
+    private val tocHeadingLineRegex = Regex(
+        """(?i)^(?:brief\s+contents|detailed\s+contents|table\s+of\s+contents|contents|目\s*录|总\s*目\s*录)$""",
+    )
+    private val indexHeadingLineRegex = Regex(
+        """(?i)^(?:index|subject\s+index|author\s+index|name\s+index|索\s*引|主题索引)$""",
+    )
+    private val tocTrailingPageLineRegex = Regex(
+        """^.{2,100}?(?:\.{3,}|…{2,}|\s{2,})(?:\d{1,4}|[ivxlcdm]{1,5})\s*$""",
+    )
+    private val indexEntryLineRegex = Regex(
+        """^[A-Za-z\u4e00-\u9fff][^,\n]{1,65},\s*(?:p\.?\s*)?\d{1,4}(?:\s*[-–—,]\s*\d{1,4})*\s*$""",
+    )
+    // Match standalone physics concept "功" without false positives on common compounds (功能/成功/功夫/功率/功利/功课...).
+    private val standalonePhysicsWorkRegex = Regex(
+        """(?<![成用立气内武真苦大奇头首战军树建邀居归记论])功(?![能夫效率利德课劳绩名臣勋过用底力亏倍])""",
+    )
 
     // Neutral bilingual question-term lexicon (strictly ZERO answer numbers, ZERO pinned docs, ZERO banned words).
     private val zhToEnExpansions: List<Pair<String, List<String>>> = listOf(
@@ -266,6 +282,41 @@ internal object CollectionQaRetriever {
         "需求价格弹性" to listOf("price elasticity of demand", "price elasticity", "elasticity"),
         "中点法" to listOf("midpoint method", "midpoint"),
         "机会成本" to listOf("opportunity cost"),
+        "比较优势" to listOf("comparative advantage"),
+        "绝对优势" to listOf("absolute advantage"),
+        "边际效用" to listOf("marginal utility"),
+        "边际成本" to listOf("marginal cost"),
+        "生产可能性边界" to listOf("production possibilities frontier", "ppf"),
+        "市场均衡" to listOf("equilibrium", "supply", "demand"),
+        "功率" to listOf("power", "watt"),
+        "做功" to listOf("work", "work done"),
+        "功的定义" to listOf("work", "work done"),
+        "机械功" to listOf("work", "work done"),
+        "物理中的功" to listOf("work", "work done"),
+        "动能定理" to listOf("work-energy theorem", "kinetic energy", "work"),
+        "动能" to listOf("kinetic energy"),
+        "势能" to listOf("potential energy"),
+        "机械能" to listOf("mechanical energy"),
+        "能量守恒" to listOf("conservation of energy"),
+        "牛顿" to listOf("newton"),
+        "加速度" to listOf("acceleration"),
+        "动量" to listOf("momentum"),
+        "冲量" to listOf("impulse"),
+        "标准差" to listOf("standard deviation"),
+        "方差" to listOf("variance"),
+        "正态分布" to listOf("normal distribution"),
+        "置信区间" to listOf("confidence interval"),
+        "假设检验" to listOf("hypothesis testing", "hypothesis test"),
+        "皮亚杰" to listOf("piaget"),
+        "认知发展" to listOf("cognitive development", "piaget"),
+        "经典条件反射" to listOf("classical conditioning", "pavlov"),
+        "操作性条件反射" to listOf("operant conditioning", "skinner"),
+        "社会化" to listOf("socialization"),
+        "社会分层" to listOf("social stratification", "stratification"),
+        "光合作用" to listOf("photosynthesis"),
+        "细胞呼吸" to listOf("cellular respiration"),
+        "有丝分裂" to listOf("mitosis"),
+        "减数分裂" to listOf("meiosis"),
         "算开支" to listOf("economy", "expenses", "cost", "account", "expenditure"),
         "开支" to listOf("expenses", "cost", "expenditure", "economy"),
         "简单" to listOf("simplicity", "simple", "simplify"),
@@ -480,6 +531,59 @@ internal object CollectionQaRetriever {
         val bookStancesList = mutableListOf<CollectionBookStancePayload>()
         val missingRecordNotices = mutableListOf<String>()
 
+        data class FictionBoundary(
+            val readThroughPage: Int?,
+            val missingRecord: Boolean,
+            val allowedPages: Set<Int>,
+            val filteredOut: Int,
+        )
+
+        fun resolveFictionBoundary(
+            mat: CollectionMaterialMeta,
+            allPages: List<Int>,
+            bookPages: Int,
+            activityBooks: Set<String>,
+        ): FictionBoundary {
+            val rtp: Int?
+            val missingRecord: Boolean
+            if (readThroughPageOverrides != null && mat.bookId in readThroughPageOverrides) {
+                rtp = readThroughPageOverrides[mat.bookId]?.coerceIn(1, bookPages)
+                missingRecord = (rtp == null)
+            } else {
+                val progressMap = BooklistProgressStore.loadForBook(db, mat.bookId)
+                val readIds = progressMap.values.filter { it.readState == ChapterReadState.READ }.mapTo(HashSet()) { it.tocNodeId }
+                val dwelledMax = progressMap.values.flatMap { it.dwelledPages }.maxOrNull()
+                val readSpotPage = loadReadSpotPage(db, mat.bookId)
+                val savedReadingPage = loadSavedReadingPage(db, mat.bookId)
+                val loadedBook = runCatching { library.book(mat.bookId) }.getOrNull()
+                val bodyStart = loadedBook?.let {
+                    BookBoundaries.bodyStart(it.pages, it.structure, it.correctedBodyPage).importPage
+                } ?: 1
+                val chapterMax = if (readIds.isNotEmpty() && loadedBook != null) {
+                    BookChapterResolver.chapters(loadedBook).filter { it.tocNodeId in readIds }.maxOfOrNull { it.lastPage }
+                } else null
+                val hasRecord = readIds.isNotEmpty() ||
+                    dwelledMax != null ||
+                    readSpotPage != null ||
+                    mat.bookId in activityBooks ||
+                    (savedReadingPage != null && savedReadingPage > maxOf(1, bodyStart))
+                if (hasRecord) {
+                    rtp = listOfNotNull(savedReadingPage, readSpotPage, dwelledMax, chapterMax, 1)
+                        .maxOrNull()?.coerceIn(1, bookPages)
+                    missingRecord = (rtp == null)
+                } else {
+                    rtp = null
+                    missingRecord = true
+                }
+            }
+            return if (missingRecord || rtp == null) {
+                FictionBoundary(null, true, emptySet(), allPages.size)
+            } else {
+                val allowed = allPages.filterTo(LinkedHashSet()) { it <= rtp }
+                FictionBoundary(rtp, false, allowed, (allPages.size - allowed.size).coerceAtLeast(0))
+            }
+        }
+
         if (allStancesDetermined) {
             val activityBooks = loadBooksWithReadActivity(db, currentBookId)
             for (mat in collectionMaterials) {
@@ -490,44 +594,13 @@ internal object CollectionQaRetriever {
                 var rtp: Int? = null
                 var missingRecord = false
                 if (isFiction) {
-                    if (readThroughPageOverrides != null && mat.bookId in readThroughPageOverrides) {
-                        rtp = readThroughPageOverrides[mat.bookId]?.coerceIn(1, bookPages)
-                        missingRecord = (rtp == null)
-                    } else {
-                        val progressMap = BooklistProgressStore.loadForBook(db, mat.bookId)
-                        val readIds = progressMap.values.filter { it.readState == ChapterReadState.READ }.mapTo(HashSet()) { it.tocNodeId }
-                        val dwelledMax = progressMap.values.flatMap { it.dwelledPages }.maxOrNull()
-                        val readSpotPage = loadReadSpotPage(db, mat.bookId)
-                        val savedReadingPage = loadSavedReadingPage(db, mat.bookId)
-                        val loadedBook = runCatching { library.book(mat.bookId) }.getOrNull()
-                        val bodyStart = loadedBook?.let {
-                            BookBoundaries.bodyStart(it.pages, it.structure, it.correctedBodyPage).importPage
-                        } ?: 1
-                        val chapterMax = if (readIds.isNotEmpty() && loadedBook != null) {
-                            BookChapterResolver.chapters(loadedBook).filter { it.tocNodeId in readIds }.maxOfOrNull { it.lastPage }
-                        } else null
-                        val hasRecord = readIds.isNotEmpty() ||
-                            dwelledMax != null ||
-                            readSpotPage != null ||
-                            mat.bookId in activityBooks ||
-                            (savedReadingPage != null && savedReadingPage > maxOf(1, bodyStart))
-                        if (hasRecord) {
-                            rtp = listOfNotNull(savedReadingPage, readSpotPage, dwelledMax, chapterMax, 1)
-                                .maxOrNull()?.coerceIn(1, bookPages)
-                            missingRecord = (rtp == null)
-                        } else {
-                            rtp = null
-                            missingRecord = true
-                        }
-                    }
-                    if (missingRecord || rtp == null) {
-                        allowedPagesByBook[mat.bookId] = emptySet()
-                        unreadPagesFilteredOut += allPages.size
+                    val boundary = resolveFictionBoundary(mat, allPages, bookPages, activityBooks)
+                    rtp = boundary.readThroughPage
+                    missingRecord = boundary.missingRecord
+                    allowedPagesByBook[mat.bookId] = boundary.allowedPages
+                    unreadPagesFilteredOut += boundary.filteredOut
+                    if (boundary.missingRecord) {
                         missingRecordNotices += BookStanceCopy.noReadingRecord(mat.title)
-                    } else {
-                        val allowed = allPages.filterTo(LinkedHashSet()) { it <= rtp }
-                        allowedPagesByBook[mat.bookId] = allowed
-                        unreadPagesFilteredOut += (allPages.size - allowed.size).coerceAtLeast(0)
                     }
                 } else if (!isVirtualReadLibrary && collectionRow.kind == CollectionKind.BOOKLIST) {
                     val readIds = BooklistProgressStore.readChapterIds(db, mat.bookId)
@@ -571,50 +644,35 @@ internal object CollectionQaRetriever {
             }
         } else if (isVirtualReadLibrary) {
             val activityBooks = loadBooksWithReadActivity(db, currentBookId)
-            val fallbackAllBooks = activityBooks.isEmpty()
             for (mat in materials) {
                 val allPages = loadAllPageNumbers(db, mat.bookId)
                 if (allPages.isEmpty()) {
                     allowedPagesByBook[mat.bookId] = emptySet()
                     continue
                 }
-                val progressMap = BooklistProgressStore.loadForBook(db, mat.bookId)
-                val readIds = progressMap.values.filter { it.readState == ChapterReadState.READ }.mapTo(HashSet()) { it.tocNodeId }
                 val loadedBook = runCatching { library.book(mat.bookId) }.getOrNull()
-                val chapterSpans = loadedBook?.let { BookChapterResolver.chapters(it) }.orEmpty()
-                val allowed = LinkedHashSet<Int>()
-                for (span in chapterSpans) {
-                    if (span.tocNodeId in readIds) {
-                        for (p in span.firstPage..span.lastPage) allowed += p
-                    }
-                }
-                for (rec in progressMap.values) {
-                    allowed.addAll(rec.dwelledPages)
-                }
-                val isActiveBook = fallbackAllBooks ||
-                    mat.bookId in activityBooks ||
-                    readIds.isNotEmpty() ||
-                    progressMap.values.any { it.dwelledPages.isNotEmpty() }
-                if (isActiveBook && loadedBook != null) {
-                    val bodyStart = BookBoundaries.bodyStart(
+                if (loadedBook != null && materials.size == 1) {
+                    focusedBodyStart = BookBoundaries.bodyStart(
                         loadedBook.pages,
                         loadedBook.structure,
                         loadedBook.correctedBodyPage,
                     ).importPage.coerceIn(1, allPages.max())
-                    if (materials.size == 1) focusedBodyStart = bodyStart
-                    val currentOrSaved = loadedBook.readingPage.coerceIn(1, allPages.max())
-                    if (currentOrSaved >= bodyStart) {
-                        for (p in bodyStart..currentOrSaved) allowed += p
-                    } else {
-                        allowed += currentOrSaved
-                    }
-                } else if (isActiveBook) {
-                    val savedPage = loadSavedReadingPage(db, mat.bookId)?.coerceIn(1, allPages.max()) ?: allPages.first()
-                    for (p in allPages.first()..savedPage) allowed += p
                 }
-                val filteredAllowed = allowed.intersect(allPages.toSet())
-                allowedPagesByBook[mat.bookId] = filteredAllowed
-                unreadPagesFilteredOut += (allPages.size - filteredAllowed.size).coerceAtLeast(0)
+                val det = determinedByBookId[mat.bookId]
+                if (det != null && BookStanceGuard.FICTION in det.guards) {
+                    val bookPages = allPages.maxOrNull() ?: 1
+                    val boundary = resolveFictionBoundary(mat, allPages, bookPages, activityBooks)
+                    allowedPagesByBook[mat.bookId] = boundary.allowedPages
+                    unreadPagesFilteredOut += boundary.filteredOut
+                    if (boundary.missingRecord) {
+                        missingRecordNotices += BookStanceCopy.noReadingRecord(mat.title)
+                    }
+                } else {
+                    // Full-book coverage for non-fiction / textbooks in virtual library Q&A:
+                    // do not clip textbooks to the initial reading page (~p14-p33), while
+                    // preserving per-book FICTION reading boundaries above.
+                    allowedPagesByBook[mat.bookId] = allPages.toSet()
+                }
             }
             if (allowedPagesByBook.values.all { it.isEmpty() }) {
                 return RetrievalBundle(
@@ -625,8 +683,10 @@ internal object CollectionQaRetriever {
                     shortLabelByBookId = shortLabelByBookId,
                     docLabelByBookId = docLabelByBookId,
                     matchedDiscrepancies = emptyList(),
-                    blockedBooklistEmptyMessage = "书库里还没有已读或正在阅读的书。先导入并打开一本书再提问。",
+                    blockedBooklistEmptyMessage = missingRecordNotices.joinToString("\n")
+                        .ifBlank { "书库里还没有已读或正在阅读的书。先导入并打开一本书再提问。" },
                     unreadPagesFilteredOut = unreadPagesFilteredOut,
+                    missingRecordNotices = missingRecordNotices,
                 )
             }
         } else if (collectionRow.kind == CollectionKind.BOOKLIST) {
@@ -1183,6 +1243,40 @@ internal object CollectionQaRetriever {
             }
         }
 
+        // Single-char physics concept "功" (work) & physics disambiguation context for work queries.
+        val workPhraseMatched = matchedBilingualKeys.any { it in setOf("做功", "功的定义", "机械功", "物理中的功") }
+        val standaloneWorkHit = !workPhraseMatched &&
+            "功率" !in matchedBilingualKeys &&
+            standalonePhysicsWorkRegex.containsMatchIn(question)
+        if (standaloneWorkHit && coveredSlotKeys.add("zh-bi:功")) {
+            enTerms += "work"
+            phrases += "work done"
+            addSlot(
+                "zh-bi:功",
+                listOf(
+                    ConceptTerm("work", weight = 1.0),
+                    ConceptTerm("work done", weight = 0.95, isPhrase = true),
+                    ConceptTerm("功", weight = 1.0, isChinese = true),
+                ),
+                importance = 1.0,
+            )
+        }
+        if ((workPhraseMatched || standaloneWorkHit) && coveredSlotKeys.add("ctx:physics-work")) {
+            // Secondary physics disambiguation slot (importance < 0.8 so it boosts physics work pages
+            // like force * displacement / joule without matching pages that do not mention "work").
+            addSlot(
+                "ctx:physics-work",
+                listOf(
+                    ConceptTerm("force", weight = 0.85),
+                    ConceptTerm("displacement", weight = 0.95),
+                    ConceptTerm("joule", weight = 0.95),
+                    ConceptTerm("joules", weight = 0.90),
+                    ConceptTerm("energy", weight = 0.70),
+                ),
+                importance = 0.65,
+            )
+        }
+
         // 3. Chinese sequences: split on particles/question words first, then keep meaningful whole + n-grams
         val titleOnlyZhParts = materials.flatMapTo(HashSet()) { mat ->
             val rawT = mat.title
@@ -1344,12 +1438,29 @@ internal object CollectionQaRetriever {
         val normText: String,
         val docLength: Int,
         val slotTfs: DoubleArray,
+        val phraseSlotsHit: Int,
         val headingSlotsHit: Int,
         val maxSentenceSlotsHit: Int,
         val hasDefinitionInCoOccurringSentence: Boolean,
         val hasBoilerplate: Boolean,
+        val isTocOrIndex: Boolean,
         val ftsHit: Boolean,
     )
+
+    private fun looksLikeTocOrIndexPage(rawText: String): Boolean {
+        val lines = rawText.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
+        if (lines.size < 4) return false
+        val hasTocHead = lines.take(4).any { tocHeadingLineRegex.matches(it.trimStart('#', ' ')) }
+        val tocLines = lines.count { tocTrailingPageLineRegex.matches(it) }
+        val proseLines = lines.count { it.length >= 110 && (". " in it || '。' in it) && !tocTrailingPageLineRegex.matches(it) }
+        if (hasTocHead && (tocLines >= 2 || proseLines == 0)) return true
+        if (tocLines >= 5 && proseLines <= 1 && tocLines * 100 >= lines.size * 40) return true
+        val hasIndexHead = lines.take(3).any { indexHeadingLineRegex.matches(it.trimStart('#', ' ')) }
+        val indexLines = lines.count { indexEntryLineRegex.matches(it) }
+        if (hasIndexHead && (indexLines >= 3 || proseLines == 0)) return true
+        if (indexLines >= 6 && proseLines <= 1 && indexLines * 100 >= lines.size * 45) return true
+        return false
+    }
 
     private fun scoreAllowedPages(
         db: Connection,
@@ -1362,6 +1473,7 @@ internal object CollectionQaRetriever {
     ): List<ScoredPageCandidate> {
         val slots = queryProfile.conceptSlots
         if (slots.isEmpty()) return emptyList()
+        val coreSlotsTotal = slots.count { it.baseImportance >= 0.8 }
 
         val ftsBoostPages = HashSet<Pair<String, Int>>()
         val ftsTokens = queryProfile.englishTerms
@@ -1429,11 +1541,15 @@ internal object CollectionQaRetriever {
 
                         val slotTfs = DoubleArray(slots.size)
                         var anyCoreSlotHit = false
+                        var phraseSlotsHit = 0
                         var headingHits = 0
                         for (sIdx in slots.indices) {
                             val slot = slots[sIdx]
-                            var bestWeightedTf = 0.0
-                            var hitInHeading = false
+                            val hasMultiWordPhrase = slot.terms.any { it.isPhrase && ' ' in it.text }
+                            var bestPhraseTf = 0.0
+                            var bestOtherTf = 0.0
+                            var hitPhraseInHeading = false
+                            var hitOtherInHeading = false
                             for (term in slot.terms) {
                                 val count = when {
                                     term.isChinese -> maxOf(
@@ -1444,18 +1560,34 @@ internal object CollectionQaRetriever {
                                     term.text.length <= 3 -> wordCounts[term.text] ?: 0
                                     else -> maxOf(wordCounts[term.text] ?: 0, stemCounts[term.text] ?: 0)
                                 }
+                                val isPrimaryPhraseOrZh = term.isPhrase || term.isChinese
                                 if (count > 0) {
                                     val wTf = count.toDouble() * term.weight
-                                    if (wTf > bestWeightedTf) bestWeightedTf = wTf
+                                    if (isPrimaryPhraseOrZh) {
+                                        if (wTf > bestPhraseTf) bestPhraseTf = wTf
+                                    } else {
+                                        if (wTf > bestOtherTf) bestOtherTf = wTf
+                                    }
                                 }
-                                if (!hitInHeading && headingText.isNotEmpty()) {
+                                if (headingText.isNotEmpty()) {
                                     val inHead = when {
                                         term.isChinese || term.isPhrase -> term.text in headingText
                                         else -> term.text in headingWords || term.text in headingStems
                                     }
-                                    if (inHead) hitInHeading = true
+                                    if (inHead) {
+                                        if (isPrimaryPhraseOrZh) hitPhraseInHeading = true else hitOtherInHeading = true
+                                    }
                                 }
                             }
+                            val bestWeightedTf = when {
+                                hasMultiWordPhrase && bestPhraseTf > 0.0 -> {
+                                    phraseSlotsHit++
+                                    bestPhraseTf
+                                }
+                                hasMultiWordPhrase -> minOf(bestOtherTf, 0.8)
+                                else -> maxOf(bestPhraseTf, bestOtherTf)
+                            }
+                            val hitInHeading = if (hasMultiWordPhrase) hitPhraseInHeading else (hitPhraseInHeading || hitOtherInHeading)
                             slotTfs[sIdx] = bestWeightedTf
                             if (bestWeightedTf > 0.0) {
                                 df[sIdx]++
@@ -1482,7 +1614,9 @@ internal object CollectionQaRetriever {
                             var coreInWin = 0
                             for (slot in slots) {
                                 if (slot.baseImportance < 0.8) continue
+                                val requirePhraseInWin = slot.terms.any { it.isPhrase && ' ' in it.text }
                                 val matched = slot.terms.any { term ->
+                                    if (requirePhraseInWin && !term.isPhrase && !term.isChinese) return@any false
                                     when {
                                         term.isChinese || term.isPhrase -> term.text in window
                                         else -> term.text in winWords || term.text in winStems
@@ -1491,7 +1625,7 @@ internal object CollectionQaRetriever {
                                 if (matched) coreInWin++
                             }
                             if (coreInWin > maxWinSlots) maxWinSlots = coreInWin
-                            if (coreInWin >= 2 && definitionCueRegex.containsMatchIn(window)) {
+                            if ((coreInWin >= 2 || (coreSlotsTotal == 1 && coreInWin >= 1)) && definitionCueRegex.containsMatchIn(window)) {
                                 hasDefCue = true
                             }
                         }
@@ -1503,10 +1637,12 @@ internal object CollectionQaRetriever {
                             normText = normText,
                             docLength = docLen,
                             slotTfs = slotTfs,
+                            phraseSlotsHit = phraseSlotsHit,
                             headingSlotsHit = headingHits,
                             maxSentenceSlotsHit = maxWinSlots,
                             hasDefinitionInCoOccurringSentence = hasDefCue,
                             hasBoilerplate = boilerplateRegex.containsMatchIn(normLower),
+                            isTocOrIndex = looksLikeTocOrIndexPage(rawText),
                             ftsHit = ftsHit,
                         )
                     }
@@ -1516,7 +1652,6 @@ internal object CollectionQaRetriever {
 
         if (rawPages.isEmpty()) return emptyList()
         val avgDl = (totalDocLength.toDouble() / totalDocs.coerceAtLeast(1)).coerceAtLeast(50.0)
-        val coreSlotsTotal = slots.count { it.baseImportance >= 0.8 }
         val k1 = 1.2
         val b = 0.35
 
@@ -1559,6 +1694,7 @@ internal object CollectionQaRetriever {
                 3.5 * ratio * coreSlotsHit
             } else 0.0
             val headingBonus = rp.headingSlotsHit * 2.5
+            val phraseBonus = rp.phraseSlotsHit * 4.5
             val coOccurBonus = when {
                 rp.maxSentenceSlotsHit >= 3 -> 4.0
                 rp.maxSentenceSlotsHit == 2 -> 2.4
@@ -1566,6 +1702,7 @@ internal object CollectionQaRetriever {
             }
             val defBonus = if (rp.hasDefinitionInCoOccurringSentence) 3.0 else 0.0
             val boilerplatePenalty = if (rp.hasBoilerplate) -18.0 else 0.0
+            val tocOrIndexPenalty = if (rp.isTocOrIndex) -14.0 else 0.0
             val ftsBonus = if (rp.ftsHit) 1.0 else 0.0
             val authorityBoost = when (rp.mat.authorityRank) {
                 1 -> 1.4
@@ -1578,8 +1715,8 @@ internal object CollectionQaRetriever {
             val currentBookBoost = if (rp.mat.bookId == currentBookId) 0.25 else 0.0
             val titlePreferredBoost = if (rp.mat.bookId in queryProfile.titlePreferredBookIds) 1.5 else 0.0
 
-            val total = bm25Score + coverageBonus + headingBonus + coOccurBonus + defBonus +
-                boilerplatePenalty + ftsBonus + authorityBoost + weekBoost + roleBoost +
+            val total = bm25Score + coverageBonus + headingBonus + phraseBonus + coOccurBonus + defBonus +
+                boilerplatePenalty + tocOrIndexPenalty + ftsBonus + authorityBoost + weekBoost + roleBoost +
                 currentBookBoost + titlePreferredBoost
             if (rp.hasBoilerplate && total <= 0.0) continue
 

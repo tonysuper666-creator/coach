@@ -499,7 +499,7 @@ private fun CourseEssayPractice(
 }
 
 @Composable
-private fun CourseTeachingDrill(
+internal fun CourseTeachingDrill(
     drill: ExamPointDrill,
     onJumpCitation: (CourseCitationRef) -> Unit,
 ) {
@@ -515,6 +515,27 @@ private fun CourseTeachingDrill(
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.fgSecondary,
             )
+        }
+        if (drill.missingBooks.isNotEmpty()) {
+            Column(
+                Modifier.fillMaxWidth().testTag("course-teaching-drill-missing-books"),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    "部分教材未出题（${drill.missingBooks.size} 本）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.dangerFg,
+                )
+                for (item in drill.missingBooks) {
+                    val title = item.bookTitle.ifBlank { item.bookId }
+                    val reason = item.reason.ifBlank { item.status.ifBlank { "未产出可用题目" } }
+                    Text(
+                        "《$title》：$reason",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.fgSecondary,
+                    )
+                }
+            }
         }
         for (choice in drill.choices) {
             var picked by remember(choice.id) { mutableStateOf<String?>(null) }

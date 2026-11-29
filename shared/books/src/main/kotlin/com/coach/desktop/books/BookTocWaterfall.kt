@@ -264,11 +264,11 @@ internal object BookTocWaterfall {
         if (cleaned.isEmpty() || FRONT_SCAFFOLD_NOISE.matches(comparable)) {
             return ClassifiedOutline(TocNodeKind.FRONT_MATTER, null, cleaned, isScaffoldNoise = true)
         }
-        if (FRONT_MATTER_TITLE.matches(comparable) || FRONT_EXTRA.matches(cleaned)) {
-            return ClassifiedOutline(TocNodeKind.FRONT_MATTER, null, cleaned)
-        }
         if (BACK_MATTER_TITLE.matches(comparable) || LICENSE_TITLE.matches(cleaned)) {
             return ClassifiedOutline(TocNodeKind.BACK_MATTER, null, cleaned)
+        }
+        if (FRONT_MATTER_TITLE.matches(comparable) || FRONT_EXTRA.matches(cleaned)) {
+            return ClassifiedOutline(TocNodeKind.FRONT_MATTER, null, cleaned)
         }
         APPENDIX_TITLE.matchEntire(cleaned)?.let { m ->
             val label = (m.groupValues[1].ifEmpty { m.groupValues[2] }).ifEmpty { null }

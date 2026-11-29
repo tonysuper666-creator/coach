@@ -793,11 +793,18 @@ internal object LiteratureQuoteMap {
     }
 }
 
-/** Follow page, course card, and reader title share this. A stored file slug loses to the extracted paper title. */
+/**
+ * Follow page, course card, and reader title share this.
+ * A stored file slug loses to the extracted paper title.
+ * A whole-book PDF title also loses when extraction selected the chapter.
+ */
 internal fun literatureDisplayTitle(book: Textbook): String {
     val stored = sanitizeDisplayTitle(book.title)
     val meta = book.literatureMeta?.title?.let(::sanitizeDisplayTitle)?.takeIf { it.isNotBlank() }
-    return if (meta != null && LiteratureMetadata.isFileSlug(book.title) && !LiteratureMetadata.isFileSlug(meta)) meta else stored
+    val chapter = meta?.takeIf { !LiteratureMetadata.isFileSlug(it) }
+    if (chapter != null && LiteratureMetadata.isFileSlug(book.title)) return chapter
+    if (chapter != null && book.literatureMeta.replacesWholeBook && chapter != stored) return chapter
+    return stored
 }
 
 internal object LiteratureFollow {

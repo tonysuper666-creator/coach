@@ -250,7 +250,7 @@ internal object ExplainWire {
         bookPages: Int,
         sectionContext: ExplainSectionContext,
     ): JsonObject {
-        val base = BookLessonWire.request(requestId, blocks, bookPages)
+        val base = BookLessonWire.request(requestId, blocks.filterNot(::isHeaderLikeBlock), bookPages)
         return JsonObject(base + mapOf(
             "kind" to JsonPrimitive("guide"),
             "sectionContext" to encodeSectionContext(sectionContext),
@@ -1085,4 +1085,17 @@ internal fun V7Field(value: String, onValueChange: (String) -> Unit, label: Stri
             },
         )
     }
+}
+
+private val shortUrlLine = Regex("""(?i)https?://\S+|doi\.org|doi:\s*10\.""")
+
+/**
+ * A short block that is a running header, page counter, DOI/URL stub or a funding/ethics note is
+ * not something the section guide may quote.
+ */
+internal fun isHeaderLikeBlock(block: SourceBlock): Boolean {
+    if (block.heading) return false
+    val text = block.text.trim()
+    if (text.length > 160) return false
+    return shortUrlLine.containsMatchIn(text) || LiteratureScaffoldNoise.rejectsSentence(text)
 }

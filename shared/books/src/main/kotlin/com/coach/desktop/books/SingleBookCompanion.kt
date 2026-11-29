@@ -513,6 +513,18 @@ internal object ChapterProgressStore {
         }
     }
 
+    fun deleteCachedPack(db: Connection, bookId: String, chapterId: String) {
+        if (!BookSchemaMigration.tableExists(db, "book_section_cache")) return
+        db.prepareStatement(
+            "DELETE FROM book_section_cache WHERE book=? AND section_id=? AND kind=?",
+        ).use { s ->
+            s.setString(1, bookId)
+            s.setString(2, chapterId)
+            s.setString(3, COMPANION_CACHE_KIND)
+            s.executeUpdate()
+        }
+    }
+
     fun loadCachedPack(db: Connection, bookId: String, chapterId: String, asOf: Long = Long.MAX_VALUE): BookCompanionPack? {
         if (!BookSchemaMigration.tableExists(db, "book_section_cache")) return null
         return db.prepareStatement(
@@ -666,16 +678,35 @@ internal object ChapterCompanionGrouping {
     fun hasStaleLeadingCaption(book: Textbook, group: ChapterSectionGroup, pack: BookCompanionPack): Boolean {
         val ctx = droppedLeadingCaptionContext(book, group)
         if (ctx.droppedBlocks.isEmpty()) return false
-        return pack.keyPoints.any { kp -> matchesDroppedCaption(kp.sectionId, kp.anchor, ctx) }
+        return pack.keyPoints.any { kp -> matchesDroppedCaption(kp.sectionId, kp.anchor, ctx) } ||
+            pack.jargonGlosses.any { g -> matchesDroppedCaption("", g.anchor, ctx) } ||
+            pack.pretest.any { q -> matchesDroppedCaption(q.sectionId, q.anchor, ctx) } ||
+            pack.derivations.any { d -> matchesDroppedCaption(d.sectionId, d.anchor, ctx) } ||
+            pack.optionalPractice.any { q -> matchesDroppedCaption(q.sectionId, q.anchor, ctx) } ||
+            pack.exerciseHints.any { h -> matchesDroppedCaption(h.sectionId, h.anchor, ctx) }
     }
 
     fun sanitizeCachedPack(book: Textbook, group: ChapterSectionGroup, pack: BookCompanionPack): BookCompanionPack? {
         val ctx = droppedLeadingCaptionContext(book, group)
         if (ctx.droppedBlocks.isEmpty()) return pack
         val cleanKeyPoints = pack.keyPoints.filterNot { kp -> matchesDroppedCaption(kp.sectionId, kp.anchor, ctx) }
-        if (cleanKeyPoints.isEmpty()) return null
         val cleanJargon = pack.jargonGlosses.filterNot { g -> matchesDroppedCaption("", g.anchor, ctx) }
-        return pack.copy(keyPoints = cleanKeyPoints, jargonGlosses = cleanJargon)
+        val cleanPretest = pack.pretest.filterNot { q -> matchesDroppedCaption(q.sectionId, q.anchor, ctx) }
+        val cleanDerivations = pack.derivations.filterNot { d -> matchesDroppedCaption(d.sectionId, d.anchor, ctx) }
+        val cleanPractice = pack.optionalPractice.filterNot { q -> matchesDroppedCaption(q.sectionId, q.anchor, ctx) }
+        val cleanHints = pack.exerciseHints.filterNot { h -> matchesDroppedCaption(h.sectionId, h.anchor, ctx) }
+        if (pack.keyPoints.isNotEmpty() && cleanKeyPoints.isEmpty()) return null
+        if (cleanKeyPoints.isEmpty() && cleanPretest.isEmpty() && cleanDerivations.isEmpty() &&
+            cleanPractice.isEmpty() && cleanHints.isEmpty()
+        ) return null
+        return pack.copy(
+            keyPoints = cleanKeyPoints,
+            jargonGlosses = cleanJargon,
+            pretest = cleanPretest,
+            derivations = cleanDerivations,
+            optionalPractice = cleanPractice,
+            exerciseHints = cleanHints,
+        )
     }
 
     fun wireBlocks(group: ChapterSectionGroup): List<SourceBlock> {

@@ -575,15 +575,20 @@ internal object StudyModeStore {
         )
     """
 
-    private fun openDb(libraryDir: Path): Connection =
-        DriverManager.getConnection("jdbc:sqlite:${libraryDir.resolve("library.sqlite")}").apply {
-            createStatement().use {
-                it.execute("PRAGMA busy_timeout=5000")
-                it.execute(PREFERENCES_DDL.trimIndent())
-                it.execute(PACKS_DDL.trimIndent())
-                it.execute(BOOK_MAP_META_DDL.trimIndent())
+    private fun <T> withDb(library: TextbookLibrary, block: (Connection) -> T): T =
+        library.withCourseDatabase { db ->
+            if (!BookSchemaMigration.tableExists(db, "book_study_preferences")) {
+                db.createStatement().use { it.execute(PREFERENCES_DDL.trimIndent()) }
             }
-            migrateModePacksIfNeeded(this)
+            if (!BookSchemaMigration.tableExists(db, "book_study_mode_packs")) {
+                db.createStatement().use { it.execute(PACKS_DDL.trimIndent()) }
+            } else {
+                migrateModePacksIfNeeded(db)
+            }
+            if (!BookSchemaMigration.tableExists(db, "book_map_meta")) {
+                db.createStatement().use { it.execute(BOOK_MAP_META_DDL.trimIndent()) }
+            }
+            block(db)
         }
 
     private fun migrateModePacksIfNeeded(db: Connection) {
@@ -643,7 +648,7 @@ internal object StudyModeStore {
         expected: Textbook? = null,
     ) {
         runCatching {
-            openDb(library.directory).use { db ->
+            withDb(library) { db ->
                 db.cacheForStructure(expected) {
                     db.prepareStatement(
                         """INSERT INTO book_study_mode_packs(book_id, chapter_num, study_mode, detail_level, explain_lang, inquiry_key, pack_json, updated_at)
@@ -677,7 +682,7 @@ internal object StudyModeStore {
         fallbackAnyVariant: Boolean = false,
     ): String? = runCatching {
         val inqKey = if (mode == BookStudyMode.QUESTION_DRIVEN) inquiryKey(inquiryQuestion) else ""
-        openDb(library.directory).use { db ->
+        withDb(library) { db ->
             val exact = db.prepareStatement(
                 """SELECT pack_json FROM book_study_mode_packs
                    WHERE book_id=? AND chapter_num=? AND study_mode=? AND detail_level=? AND explain_lang=? AND inquiry_key=?""",
@@ -692,8 +697,8 @@ internal object StudyModeStore {
                     if (r.next()) r.getString(1)?.takeIf { it.isNotBlank() } else null
                 }
             }
-            if (exact != null) return@use exact
-            if (!fallbackAnyVariant) return@use null
+            if (exact != null) return@withDb exact
+            if (!fallbackAnyVariant) return@withDb null
             db.prepareStatement(
                 """SELECT pack_json FROM book_study_mode_packs
                    WHERE book_id=? AND chapter_num=? AND study_mode=?
@@ -851,7 +856,7 @@ internal object StudyModeStore {
         courseExamDateOverride: String? = null,
     ): BookStudyPreference {
         return runCatching {
-            openDb(library.directory).use { db ->
+            withDb(library) { db ->
                 var existing: BookStudyPreference? = null
                 db.prepareStatement(
                     """SELECT study_mode, user_locked, default_reason, detail_level,
@@ -881,7 +886,7 @@ internal object StudyModeStore {
                     val examMode = courseExamOverride ?: resolveBookCourseContext(db, bookId).isExam
                     val examDisabled = courseExamOverride == false && saved.mode == BookStudyMode.EXAM_FOCUS
                     val oldExamReason = saved.defaultReason.startsWith("距考试还有") || saved.defaultReason.startsWith("已关联课程备考")
-                    return@use saved.copy(
+                    return@withDb saved.copy(
                         mode = if (examDisabled) BookStudyMode.READ_THROUGH else saved.mode,
                         defaultReason = if (!examMode && oldExamReason) "按章节顺序读，随时可以切换学法。" else saved.defaultReason,
                         examMode = examMode,
@@ -961,7 +966,7 @@ internal object StudyModeStore {
     fun save(library: TextbookLibrary, pref: BookStudyPreference): BookStudyPreference {
         val stamped = pref.copy(updatedAt = System.currentTimeMillis())
         runCatching {
-            openDb(library.directory).use { db -> saveInDb(db, stamped) }
+            withDb(library) { db -> saveInDb(db, stamped) }
         }
         return stamped
     }
@@ -1341,7 +1346,7 @@ internal object StudyModeStore {
         expected: Textbook? = null,
     ) {
         runCatching {
-            openDb(library.directory).use { db ->
+            withDb(library) { db ->
                 db.cacheForStructure(expected) {
                     db.prepareStatement(
                         """INSERT INTO book_map_meta(book_id, graph_json, updated_at)
@@ -1374,13 +1379,13 @@ internal object StudyModeStore {
     }
 
     fun loadBookMapMeta(library: TextbookLibrary, bookId: String): WholeBookMapMeta? = runCatching {
-        openDb(library.directory).use { db ->
+        withDb(library) { db ->
             db.prepareStatement("SELECT graph_json FROM book_map_meta WHERE book_id=?").use { s ->
                 s.setString(1, bookId)
                 s.executeQuery().use { rs ->
-                    if (!rs.next()) return@use null
+                    if (!rs.next()) return@withDb null
                     val raw = rs.getString(1).orEmpty()
-                    if (raw.isBlank()) return@use null
+                    if (raw.isBlank()) return@withDb null
                     val obj = jsonParser.parseToJsonElement(raw).jsonObject
                     WholeBookMapMeta(
                         bookId = obj["bookId"]?.jsonPrimitive?.contentOrNull ?: bookId,
@@ -1431,8 +1436,8 @@ internal object StudyModeStore {
 /** Builds server API payloads for `/api/books/{id}/modes/{mode}` and `/api/books/{id}/book-map/batch` with SQLite `course_topics` injection. */
 internal object StudyModeWireBuilder {
     fun courseTopicsForBook(library: TextbookLibrary, bookId: String): List<String> = runCatching {
-        DriverManager.getConnection("jdbc:sqlite:${library.directory.resolve("library.sqlite")}").use { db ->
-            if (!BookSchemaMigration.tableExists(db, "course_topics")) return@runCatching emptyList()
+        library.withCourseDatabase { db ->
+            if (!BookSchemaMigration.tableExists(db, "course_topics")) return@withCourseDatabase emptyList()
             val titles = linkedSetOf<String>()
             if (BookSchemaMigration.tableExists(db, "collection_materials")) {
                 db.prepareStatement(
@@ -1477,7 +1482,7 @@ internal object StudyModeWireBuilder {
             .map { it.number to it.text }
         if (inMemory.isNotEmpty()) return inMemory
         return runCatching {
-            DriverManager.getConnection("jdbc:sqlite:${library.directory.resolve("library.sqlite")}").use { db ->
+            library.withCourseDatabase { db ->
                 db.prepareStatement("SELECT page, text FROM pages WHERE book=? AND page BETWEEN ? AND ? ORDER BY page")
                     .use { s ->
                         s.setString(1, book.id)

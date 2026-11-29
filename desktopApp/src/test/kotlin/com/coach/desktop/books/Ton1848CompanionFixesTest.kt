@@ -16,11 +16,13 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.test.runSkikoComposeUiTest
+import androidx.compose.ui.test.v2.runSkikoComposeUiTest
 import androidx.compose.ui.unit.Density
 import com.coach.client.PairedCredentials
 import com.coach.desktop.DesktopConnectionSettings
+import com.coach.desktop.DesktopCredentials
 import com.coach.desktop.DesktopIdentity
+import com.coach.desktop.SessionDisplay
 import com.coach.desktop.reader.LocalBooksReaderSource
 import com.coach.desktop.reader.ReaderDraftScope
 import com.coach.desktop.reader.ReaderFixture
@@ -28,12 +30,23 @@ import com.coach.desktop.reader.ReaderRemote
 import com.coach.desktop.reader.ReaderSession
 import com.coach.ui.theme.CoachTheme
 import com.coach.ui.v7.LocalV7ReducedMotion
+import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -44,6 +57,16 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalTestApi::class)
 class Ton1848CompanionFixesTest {
 
+    @BeforeTest
+    fun resetGlobalConnectivityBefore() {
+        CoachConnectivityRegistry.resetForTests()
+    }
+
+    @AfterTest
+    fun resetGlobalConnectivityAfter() {
+        CoachConnectivityRegistry.resetForTests()
+    }
+
     private class FakeCompanionExplainer(
         home: Path,
         library: TextbookLibrary,
@@ -52,10 +75,10 @@ class Ton1848CompanionFixesTest {
         startLoaded: Boolean = true,
         paired: Boolean = true,
     ) : BookExplainer(DesktopConnectionSettings(home = home, environment = { null }), library) {
-        val chapterCalls = mutableListOf<Pair<JsonObject, List<SourceBlock>>>()
-        val lessonCalls = mutableListOf<List<SourceBlock>>()
-        val modeCalls = mutableListOf<String>()
-        val selectionCalls = mutableListOf<Triple<String, SourceBlock, String?>>()
+        val chapterCalls = CopyOnWriteArrayList<Pair<JsonObject, List<SourceBlock>>>()
+        val lessonCalls = CopyOnWriteArrayList<List<SourceBlock>>()
+        val modeCalls = CopyOnWriteArrayList<String>()
+        val selectionCalls = CopyOnWriteArrayList<Triple<String, SourceBlock, String?>>()
 
         init {
             identity = if (paired) DesktopIdentity("http://127.0.0.1:1", PairedCredentials("dev-ton1848", "tok-ton1848")) else null
@@ -63,9 +86,14 @@ class Ton1848CompanionFixesTest {
             revoked = false
         }
 
+        override fun unifiedUploadClient(): UnifiedBookRemoteClient? = null
+
         override suspend fun load() {
             loaded = true
         }
+
+        override suspend fun generateChapterOpenQuestion(input: JsonObject): CourseServerCallResult =
+            CourseServerCallResult(null, "skip open question", ExplainTrouble.Other)
 
         override suspend fun fetchChapterCompanion(
             requestJson: JsonObject,
@@ -1032,6 +1060,224 @@ class Ton1848CompanionFixesTest {
                 assertFalse(ChapterCompanionGrouping.hasStaleLeadingCaption(offlineBook, group, sanitized))
                 assertEquals(listOf("kp-2", "kp-3"), sanitized.keyPoints.map { it.id })
             }
+
+            // 3. Real user cold-start upgrade in multi-page TextbookReader (pageOnly = true):
+            // saved pairing on disk + real BookExplainer(loaded = false, identity = null) refetches clean prose online
+            // and sanitizes/persists SQLite offline.
+            val realMdContent = """
+                # Chapter 1 Introduction
+
+                $xrayCaption
+
+                $introPara1
+
+                $introPara2
+            """.trimIndent() + "\n\u000c\n" + """
+                Measurements continue across coastal stations on the second page of Chapter 1.
+            """.trimIndent()
+            val (realLib, realBook) = importSyntheticBook(root.resolve("real-cold-start"), realMdContent, "coastal-signals.md")
+            assertEquals(2, realBook.pages.size)
+            ExplainConsent(realLib.directory).allow(realBook.id)
+            ReadingSettings(realLib.directory).chooseAutoGuide(false)
+            val realGroup = ChapterCompanionGrouping.groupForSection(realBook, 0)!!
+            assertEquals(1, realGroup.firstPage)
+            assertEquals(2, realGroup.lastPage)
+            val realCapBlock = realBook.sourceBlocks().first { it.text.contains("synthetic caption") }
+            val realIntroBlock = realBook.sourceBlocks().first { it.text.contains(introPara1) }
+            val realLegacyPack = BookCompanionPack(
+                bookId = realBook.id,
+                chapterId = realGroup.chapterId,
+                chapterTitle = realGroup.chapterTitle,
+                coreQuestion = realGroup.chapterTitle,
+                keyPoints = listOf(
+                    BookCompanionKeyPoint(
+                        "legacy-cap",
+                        realGroup.sections.first().id,
+                        "旧缓存图注要点。",
+                        BookCompanionAnchor(realCapBlock.page, realCapBlock.id, realCapBlock.start, realCapBlock.end, realCapBlock.text.take(40)),
+                    ),
+                    BookCompanionKeyPoint(
+                        "legacy-prose",
+                        realGroup.sections.first().id,
+                        "旧缓存残留短句。",
+                        BookCompanionAnchor(realIntroBlock.page, realIntroBlock.id, realIntroBlock.start, realIntroBlock.end, realIntroBlock.text.take(40)),
+                    ),
+                ),
+            )
+            realLib.saveChapterCompanion(realBook.id, realGroup.chapterId, realLegacyPack, realBook)
+            assertTrue(ChapterCompanionGrouping.hasStaleLeadingCaption(realBook, realGroup, realLegacyPack))
+
+            val receivedCompanionBodies = CopyOnWriteArrayList<JsonObject>()
+            val serverPool = Executors.newCachedThreadPool()
+            val httpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+                executor = serverPool
+                createContext("/") { ex ->
+                    ex.use {
+                        val path = ex.requestURI.path
+                        val rawReq = ex.requestBody.use { s -> s.readBytes().decodeToString() }
+                        val replyBytes = when {
+                            path == "/v1/library/companion/chapter" -> {
+                                val reqObj = Json.parseToJsonElement(rawReq).jsonObject
+                                receivedCompanionBodies += reqObj
+                                val bId = reqObj.getValue("bookId").jsonPrimitive.content
+                                val chId = reqObj.getValue("chapterId").jsonPrimitive.content
+                                val chTitle = reqObj.getValue("chapterTitle").jsonPrimitive.content
+                                val kps = reqObj.getValue("sections").jsonArray.flatMap { secEl ->
+                                    val secObj = secEl.jsonObject
+                                    val secId = secObj.getValue("sectionId").jsonPrimitive.content
+                                    secObj.getValue("blocks").jsonArray.mapIndexed { idx, blkEl ->
+                                        val bObj = blkEl.jsonObject
+                                        val blkId = bObj.getValue("id").jsonPrimitive.content
+                                        val pg = bObj.getValue("pdfPage").jsonPrimitive.int
+                                        val st = bObj.getValue("startUtf16").jsonPrimitive.int
+                                        val txt = bObj.getValue("text").jsonPrimitive.content
+                                        BookCompanionKeyPoint(
+                                            id = "fresh-$idx",
+                                            sectionId = secId,
+                                            summary = "冷启动重生成正文：$txt",
+                                            anchor = BookCompanionAnchor(pg, blkId, st, st + txt.length, txt.take(40)),
+                                        )
+                                    }
+                                }
+                                CompanionJson.encodePack(
+                                    BookCompanionPack(
+                                        bookId = bId,
+                                        chapterId = chId,
+                                        chapterTitle = chTitle,
+                                        coreQuestion = "重生成核心问题：$chTitle",
+                                        keyPoints = kps,
+                                    ),
+                                ).toString().toByteArray(Charsets.UTF_8)
+                            }
+                            else -> "{}".toByteArray(Charsets.UTF_8)
+                        }
+                        ex.responseHeaders.add("Content-Type", "application/json")
+                        ex.sendResponseHeaders(200, replyBytes.size.toLong())
+                        ex.responseBody.use { out -> out.write(replyBytes) }
+                    }
+                }
+                start()
+            }
+            try {
+                val baseUrl = "http://127.0.0.1:${httpServer.address.port}"
+                val realHome = Files.createDirectories(root.toRealPath().resolve("real-home"))
+                val realSettings = DesktopConnectionSettings(home = realHome, environment = { null })
+                realSettings.saveAddress(baseUrl)
+                DesktopCredentials(realSettings.clientDirectory).save(
+                    baseUrl,
+                    PairedCredentials("dev-real-upgrade", "a".repeat(43), "owner"),
+                    SessionDisplay("配对码"),
+                )
+                val realExplainer = BookExplainer(realSettings, realLib)
+                assertFalse(realExplainer.loaded)
+                assertNull(realExplainer.identity)
+
+                runSkikoComposeUiTest(size = Size(1280f, 820f), density = Density(1f)) {
+                    setContent {
+                        val focus = remember { FocusRequester() }
+                        CoachTheme(false) {
+                            CompositionLocalProvider(LocalReadingAiExplain provides true, LocalV7ReducedMotion provides true) {
+                                TextbookReader(
+                                    ui = LibraryUi(book = realBook, screen = BookScreen.READER, page = 1),
+                                    library = realLib,
+                                    support = UnconnectedBookLearningSupport,
+                                    practiceSource = null,
+                                    pageFocus = focus,
+                                    onNoteSession = {},
+                                    onPage = {},
+                                    onBack = {},
+                                    onLearn = {},
+                                    explainProvider = realExplainer,
+                                )
+                            }
+                        }
+                    }
+                    revealReaderHud()
+                    onNodeWithTag("immersive-companion-toggle").performClick()
+                    waitUntil(timeoutMillis = 10_000) { receivedCompanionBodies.isNotEmpty() }
+                    waitUntil(timeoutMillis = 10_000) {
+                        onAllNodesWithText("冷启动重生成正文：$introPara1", substring = true).fetchSemanticsNodes().isNotEmpty()
+                    }
+                    waitForIdle()
+                    onNodeWithTag("companion-change-scope").assertExists()
+                    assertEquals(1, receivedCompanionBodies.size)
+                    val wireText = receivedCompanionBodies.single().toString()
+                    assertTrue(introPara1 in wireText)
+                    assertFalse("synthetic caption" in wireText)
+                    assertTrue(onAllNodesWithText("旧缓存图注要点", substring = true).fetchSemanticsNodes().isEmpty())
+                }
+                val upgradedRealCache = assertNotNull(realLib.cachedChapterCompanion(realBook.id, realGroup.chapterId))
+                assertFalse(ChapterCompanionGrouping.hasStaleLeadingCaption(realBook, realGroup, upgradedRealCache))
+                assertTrue(upgradedRealCache.keyPoints.first().summary.contains(introPara1))
+            } finally {
+                httpServer.stop(0)
+                serverPool.shutdownNow()
+            }
+
+            // Offline multi-page cold-start in TextbookReader also persists sanitized cache to SQLite.
+            val (realOfflineLib, realOfflineBook) = importSyntheticBook(root.resolve("real-offline"), realMdContent, "coastal-offline.md")
+            ReadingSettings(realOfflineLib.directory).chooseAutoGuide(false)
+            val realOfflineGroup = ChapterCompanionGrouping.groupForSection(realOfflineBook, 0)!!
+            val offCapBlk = realOfflineBook.sourceBlocks().first { it.text.contains("synthetic caption") }
+            val offIntroBlk = realOfflineBook.sourceBlocks().first { it.text.contains(introPara1) }
+            realOfflineLib.saveChapterCompanion(
+                realOfflineBook.id,
+                realOfflineGroup.chapterId,
+                realLegacyPack.copy(
+                    bookId = realOfflineBook.id,
+                    chapterId = realOfflineGroup.chapterId,
+                    keyPoints = listOf(
+                        BookCompanionKeyPoint(
+                            "off-cap",
+                            realOfflineGroup.sections.first().id,
+                            "离线旧图注要点。",
+                            BookCompanionAnchor(offCapBlk.page, offCapBlk.id, offCapBlk.start, offCapBlk.end, offCapBlk.text.take(40)),
+                        ),
+                        BookCompanionKeyPoint(
+                            "off-prose",
+                            realOfflineGroup.sections.first().id,
+                            "离线保留干净正文要点。",
+                            BookCompanionAnchor(offIntroBlk.page, offIntroBlk.id, offIntroBlk.start, offIntroBlk.end, offIntroBlk.text.take(40)),
+                        ),
+                    ),
+                ),
+                realOfflineBook,
+            )
+            val unpairedRealExplainer = BookExplainer(
+                DesktopConnectionSettings(home = Files.createDirectories(root.toRealPath().resolve("real-unpaired-home")), environment = { null }),
+                realOfflineLib,
+            )
+            runSkikoComposeUiTest(size = Size(1280f, 820f), density = Density(1f)) {
+                setContent {
+                    val focus = remember { FocusRequester() }
+                    CoachTheme(false) {
+                        CompositionLocalProvider(LocalReadingAiExplain provides true, LocalV7ReducedMotion provides true) {
+                            TextbookReader(
+                                ui = LibraryUi(book = realOfflineBook, screen = BookScreen.READER, page = 1),
+                                library = realOfflineLib,
+                                support = UnconnectedBookLearningSupport,
+                                practiceSource = null,
+                                pageFocus = focus,
+                                onNoteSession = {},
+                                onPage = {},
+                                onBack = {},
+                                onLearn = {},
+                                explainProvider = unpairedRealExplainer,
+                            )
+                        }
+                    }
+                }
+                revealReaderHud()
+                onNodeWithTag("immersive-companion-toggle").performClick()
+                waitUntil(timeoutMillis = 10_000) {
+                    onAllNodesWithText("离线保留干净正文要点。", substring = true).fetchSemanticsNodes().isNotEmpty()
+                }
+                waitForIdle()
+                assertTrue(onAllNodesWithText("离线旧图注要点", substring = true).fetchSemanticsNodes().isEmpty())
+            }
+            val persistedOfflineSanitized = assertNotNull(realOfflineLib.cachedChapterCompanion(realOfflineBook.id, realOfflineGroup.chapterId))
+            assertFalse(ChapterCompanionGrouping.hasStaleLeadingCaption(realOfflineBook, realOfflineGroup, persistedOfflineSanitized))
+            assertEquals(listOf("off-prose"), persistedOfflineSanitized.keyPoints.map { it.id })
         } finally {
             root.toFile().deleteRecursively()
         }

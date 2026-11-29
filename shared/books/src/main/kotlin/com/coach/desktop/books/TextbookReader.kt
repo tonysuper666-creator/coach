@@ -825,7 +825,12 @@ internal fun TextbookReader(
                 val checkpointQuestions = withContext(Dispatchers.IO) {
                     val prevIdx = book.lessons.indexOfFirst { it.id == prevSec.id }.coerceAtLeast(0)
                     val prevGroup = ChapterCompanionGrouping.groupForSection(book, prevIdx)
-                    val cached = prevGroup?.let { runCatching { library.cachedChapterCompanion(book.id, it.chapterId) }.getOrNull() }
+                    val cached = prevGroup?.let { grp ->
+                        val raw = runCatching { library.cachedChapterCompanion(book.id, grp.chapterId) }.getOrNull()
+                        if (raw != null && ChapterCompanionGrouping.hasStaleLeadingCaption(book, grp, raw)) {
+                            ChapterCompanionGrouping.sanitizeCachedPack(book, grp, raw)
+                        } else raw
+                    }
                     val fromPack = cached?.optionalPractice?.filter { it.sectionId == prevSec.id && it.options.size >= 2 }.orEmpty()
                         .ifEmpty { cached?.pretest?.filter { it.sectionId == prevSec.id && it.options.size >= 2 }.orEmpty() }
                         .ifEmpty { cached?.optionalPractice?.filter { it.options.size >= 2 }.orEmpty() }

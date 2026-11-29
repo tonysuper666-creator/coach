@@ -33,7 +33,9 @@ import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -51,10 +53,18 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalTestApi::class)
 class BookStanceClientTest {
     @get:Rule val folder = TemporaryFolder()
+    private val serverPools = CopyOnWriteArrayList<ExecutorService>()
+
+    @AfterTest
+    fun tearDownPoolsAndConnectivity() {
+        serverPools.forEach { it.shutdownNow() }
+        serverPools.clear()
+        CoachConnectivityRegistry.resetForTests()
+    }
 
     private fun server(handler: (String, JsonObject?) -> String?): HttpServer =
         HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
-            executor = Executors.newCachedThreadPool()
+            executor = Executors.newCachedThreadPool().also { serverPools += it }
             createContext("/") { call ->
                 call.use {
                     val raw = call.requestBody.use { it.readBytes().decodeToString() }

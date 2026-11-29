@@ -85,9 +85,13 @@ internal fun ReadingMethodPanel(
 
     LaunchedEffect(book.id, chapter?.chapterId) {
         val current = chapter ?: return@LaunchedEffect
-        val pack = withContext(Dispatchers.IO) {
+        val rawPack = withContext(Dispatchers.IO) {
             runCatching { library.cachedChapterCompanion(book.id, current.chapterId) }.getOrNull()
         } ?: return@LaunchedEffect
+        val pack = if (ChapterCompanionGrouping.hasStaleLeadingCaption(book, current, rawPack)) {
+            ChapterCompanionGrouping.sanitizeCachedPack(book, current, rawPack)
+        } else rawPack
+        if (pack == null) return@LaunchedEffect
         val incoming = pack.pretest.map { ReadingMethodFlow.fromQuiz(it, current.firstPage) }
         val answered = latestState.value?.chapters?.get(current.chapterId)
             ?.values

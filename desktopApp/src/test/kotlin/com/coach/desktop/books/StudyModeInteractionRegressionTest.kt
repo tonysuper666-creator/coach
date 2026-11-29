@@ -43,12 +43,18 @@ import java.nio.file.Path
 import java.sql.DriverManager
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class StudyModeInteractionRegressionTest {
+
+    @AfterTest
+    fun resetConnectivityAfter() {
+        CoachConnectivityRegistry.resetForTests()
+    }
 
     /**
      * Wait for async `PageExplanation` IO work above the map surface to finish and for the target
@@ -91,9 +97,14 @@ class StudyModeInteractionRegressionTest {
             revoked = false
         }
 
+        override fun unifiedUploadClient(): UnifiedBookRemoteClient? = null
+
         override suspend fun load() {
             loaded = true
         }
+
+        override suspend fun generateChapterOpenQuestion(input: JsonObject): CourseServerCallResult =
+            CourseServerCallResult(null, "skip open question", ExplainTrouble.Other)
 
         override suspend fun fetchChapterCompanion(
             requestJson: JsonObject,

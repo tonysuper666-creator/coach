@@ -38,6 +38,7 @@ import java.awt.Color
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -45,6 +46,11 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class NonIntrusiveFirstOpenAndMethodTest {
+
+    @AfterTest
+    fun resetConnectivityAfter() {
+        CoachConnectivityRegistry.resetForTests()
+    }
 
     @Test
     fun unconsentedBookReadsFreelyAndOneClickAllowExplainsInPlace() {
@@ -61,6 +67,8 @@ class NonIntrusiveFirstOpenAndMethodTest {
             val companionCalls = AtomicInteger(0)
             val explainCalls = AtomicInteger(0)
             val explainer = object : BookExplainer(library = library) {
+                override fun unifiedUploadClient(): UnifiedBookRemoteClient? = null
+
                 override suspend fun load() {
                     identity = com.coach.desktop.DesktopIdentity(
                         serverUrl = "http://127.0.0.1:1",
@@ -68,6 +76,9 @@ class NonIntrusiveFirstOpenAndMethodTest {
                     )
                     loaded = true
                 }
+
+                override suspend fun generateChapterOpenQuestion(input: JsonObject): CourseServerCallResult =
+                    CourseServerCallResult(null, "skip open question", ExplainTrouble.Other)
 
                 override suspend fun fetchChapterCompanion(
                     requestJson: JsonObject,

@@ -64,10 +64,15 @@ internal fun ChapterOpenQuestionCard(
     val prose = remember(blocks) { blocks.filter { !it.heading && it.text.isNotBlank() } }
     val saveDraft by rememberUpdatedState(onDraftChange)
 
-    LaunchedEffect(chapterId, draft.openQuestionJson, fetchNonce, aiEnabled, prose.size, language) {
+    LaunchedEffect(chapterId, draft.openQuestionJson, fetchNonce, aiEnabled, explainer.loaded, explainer.identity, prose.size, language) {
         if (question != null || !aiEnabled || prose.isEmpty()) return@LaunchedEffect
         if (fetchNonce == 0 && draft.openQuestionJson.isNotBlank()) {
             error = "保存的开放题读不出来，可以重新出一道。"
+            return@LaunchedEffect
+        }
+        if (!explainer.loaded) {
+            busy = true
+            error = null
             return@LaunchedEffect
         }
         busy = true

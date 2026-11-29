@@ -22,3 +22,15 @@ class LiteratureRunningHeaderTest {
         )) assertFalse(LiteratureScaffoldNoise.rejectsSentence(line), line)
     }
 }
+
+class SectionGuideHeaderBlocksTest {
+    private fun block(text: String, heading: Boolean = false) = SourceBlock("b:p2:0", 2, 0, text.length, heading, text)
+
+    @Test fun shortUrlStubsAndNotesAreNotSentToTheSectionGuide() {
+        assertTrue(isHeaderLikeBlock(block("Archive Example https://doi.org/10.0000/EXAMPLE/")))
+        assertTrue(isHeaderLikeBlock(block("Funding: The authors received no specific funding")))
+        assertTrue(isHeaderLikeBlock(block("JOURNAL ONE | https://doi.org/10.0000/journal.example.1 May 3, 2021 4 / 19")))
+        assertFalse(isHeaderLikeBlock(block("Tidal gauges along the northern pier recorded hourly levels for the whole survey year.")))
+        assertFalse(isHeaderLikeBlock(block("1 Introduction", heading = true)))
+    }
+}

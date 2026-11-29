@@ -998,7 +998,7 @@ class LiteratureFollowTest {
         """.trimIndent()
         val chapter = """
             Notes Rec. header
-            Notes on Early ROY AL Instruments*
+            Early ROY AL Instruments*
             The keeper argued that the repository preserved provenance across decades.
         """.trimIndent()
         val textOnly = LiteratureMetadata.extract(
@@ -1015,7 +1015,7 @@ class LiteratureFollowTest {
             val library = TextbookLibrary(root.resolve("library"))
             val imported = library.importBook(largeTypeChapterPdf(root))
             val paper = LiteratureFollow.load(library, imported.id)
-            assertEquals("Notes on Early ROYAL Instruments", paper.title)
+            assertEquals("Early ROYAL Instruments", paper.title)
             assertFalse("ROY AL" in paper.title, paper.title)
             assertFalse("*" in paper.title, paper.title)
             assertFalse("University" in paper.title, paper.title)
@@ -1036,6 +1036,24 @@ class LiteratureFollowTest {
             assertFalse("Random Heading" in paper.title, paper.title)
             assertFalse("Cabinet Pages" in paper.title, paper.title)
             assertEquals(paper.title, library.facingTitle(imported.id, imported.title))
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun pdfBookTitleStillUsesTheLargeTypeChapter() {
+        val root = Files.createTempDirectory("coach-follow-book-in-pdf-info-")
+        try {
+            val library = TextbookLibrary(root.resolve("library"))
+            val imported = library.importBook(bookTitleInPdfInfoPdf(root))
+            val meta = library.literaturePaperMeta(imported.id)
+            assertEquals("Early ROYAL Instruments", meta.title)
+            assertFalse("Collected Studies" in meta.title, meta.title)
+            assertFalse("The Royal Society" == meta.title, meta.title)
+            val society = library.importBook(royalSocietyChapterPdf(root))
+            val societyMeta = library.literaturePaperMeta(society.id)
+            assertEquals("The Royal Society", societyMeta.title)
+            assertFalse("Collected Studies" in societyMeta.title, societyMeta.title)
         } finally {
             root.toFile().deleteRecursively()
         }
@@ -1398,6 +1416,39 @@ class LiteratureFollowTest {
         )
     }
 
+    private fun bookTitleInPdfInfoPdf(root: Path): Path = pdfSized(
+        root,
+        "Early-Royal-Instruments-1989.pdf",
+        "Collected Studies in Natural Philosophy",
+    ) { _ ->
+        listOf(
+            listOf(
+                DrawnLine("Collected Studies in Natural Philosophy", 740f, 12f),
+                DrawnLine("Book author(s):", 690f, 12f),
+                DrawnLine("A. N. Other", 670f, 12f),
+            ),
+            listOf(
+                DrawnLine("Notes Rec. header", 750f, 11f),
+                DrawnLine("Early ROY AL Instruments*", 700f, 20f),
+                DrawnLine("The keeper argued that the repository preserved provenance across decades.", 640f, 11f),
+            ),
+        )
+    }
+
+    private fun royalSocietyChapterPdf(root: Path): Path = pdfSized(
+        root,
+        "The-Royal-Society-1989.pdf",
+        "Collected Studies in Natural Philosophy",
+    ) { _ ->
+        listOf(
+            listOf(
+                DrawnLine("Notes Rec. header", 750f, 11f),
+                DrawnLine("The Royal Society", 700f, 20f),
+                DrawnLine("The keeper argued that the repository preserved provenance across decades.", 640f, 11f),
+            ),
+        )
+    }
+
     private fun largeTypeChapterPdf(root: Path): Path = pdfSized(
         root,
         "Hunter-Large-Chapter-1989-pp3-35.pdf",
@@ -1413,7 +1464,7 @@ class LiteratureFollowTest {
             ),
             listOf(
                 DrawnLine("Notes Rec. header", 750f, 11f),
-                DrawnLine("Notes on Early ROY AL Instruments*", 700f, 20f),
+                DrawnLine("Early ROY AL Instruments*", 700f, 20f),
                 DrawnLine("The keeper argued that the repository preserved provenance across decades.", 640f, 11f),
             ),
         )

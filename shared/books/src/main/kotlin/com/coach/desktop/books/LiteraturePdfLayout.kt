@@ -241,6 +241,19 @@ internal object LiteratureMetadata {
     private val bareDigitOrSymbolLine = Regex("""^[\d,;\s*†‡§]+$""")
     private val personNameLine = Regex("""^([A-Z][\p{L}.'\-]+(?:\s+(?:da|de|del|van|von|la|di|[A-Z]\.?|[A-Z][\p{L}.'\-]+)){1,4})$""")
     private val personNameToken = Regex("""^(?:[A-Z]\.(?:\s*[A-Z]\.)*|[A-Z][\p{L}'\-]+)$""")
+    /**
+     * Words that show up in short chapter titles and almost never as a person's name.
+     * Royal, Society, History, and Instruments are the reported misses; the rest are the same kind.
+     */
+    private val chapterTitleWord = setOf(
+        "royal", "society", "history", "historical", "instrument", "instruments",
+        "cabinet", "culture", "sphere", "museum", "curiosity", "record", "records",
+        "journal", "chapter", "volume", "essay", "origin", "origins", "experience",
+        "theory", "practice", "century", "political", "economic", "scientific",
+        "science", "study", "studies", "note", "notes", "review", "introduction",
+        "between", "early", "public", "world", "modern", "ancient", "social",
+        "philosophy", "natural", "collected",
+    )
     private val nameParticles = setOf("da", "de", "del", "della", "van", "von", "la", "le", "di", "du", "dos", "das", "al", "bin", "ibn")
     private val filenameAuthorYear = Regex("""^([A-Za-z\u00C0-\u024F][\p{L}.'\- ]{1,48}?)\s*(?:\(|,\s*|\s+)(1[89]\d{2}|20\d{2})\)?(?:\s*[-–—:,]\s*(.+))?$""")
     private val filenameYearAuthor = Regex("""^(1[89]\d{2}|20\d{2})\s*[-–—_\s]+([A-Za-z\u00C0-\u024F][\p{L}.'\- ]{1,48}?)(?:\s*[-–—:,]\s*(.+))?$""")
@@ -333,12 +346,15 @@ internal object LiteratureMetadata {
             ?.takeIf { isUsefulTitle(it) }
         // A coursepack cover's "Book title:" is the collection. The chapter title is printed on a later page.
         val collection = bookLabeled ?: pdfTitle
-        // A PDF-info title that is already the work, not a file slug and not the collection, stays.
+        // PDF info with no "Book title:" label is the paper, unless a large chapter matches the
+        // file name better than that title does. Then the PDF title is the whole book.
         val pdfTitleIsBareWork = pdfTitle != null && bookLabeled == null
+        val fileWords = filenameContentWords(sourceFilename ?: storedTitle)
         val bodyChapter = if (chapterLabeled == null && workLabeled == null && pageTitleSpecial == null && collection != null) {
-            val fileWords = filenameContentWords(sourceFilename ?: storedTitle)
-            val glyph = if (pdf != null && !pdfTitleIsBareWork) {
-                largeTypeChapterTitle(pdf, pages, collection, fileWords)
+            val glyph = if (pdf != null) {
+                largeTypeChapterTitle(pdf, pages, collection, fileWords)?.takeUnless { found ->
+                    pdfTitleIsBareWork && !chapterBeatsStoredBook(found, pdfTitle, fileWords)
+                }
             } else {
                 null
             }
@@ -507,7 +523,7 @@ internal object LiteratureMetadata {
             if (nonTitleLine.containsMatchIn(line) || affiliationCue.containsMatchIn(line) || nonAuthorTerm.containsMatchIn(line)) continue
             if (allCapsAcronym.containsMatchIn(line)) continue
             if (knownTitle != null && titleContainsCandidate(knownTitle, line)) continue
-            if (!personNameLine.matches(line)) continue
+            if (!isPersonNameLine(line)) continue
             val words = line.split(' ')
             if (words.size !in 2..4) continue
             val next = header.getOrNull(i + 1).orEmpty()
@@ -712,7 +728,7 @@ internal object LiteratureMetadata {
             index = cursor
             if (!followedByBodyParagraph(lines, cursor, bodySize)) continue
             val title = polishDisplayChapterTitle(run.joinToString(" "))
-            if (personNameLine.matches(title)) continue
+            if (isPersonNameLine(title)) continue
             val key = titleKey(title)
             if (key.isEmpty() || !isUsefulTitle(title)) continue
             if (key == bookKey || bookKey.startsWith(key) || key.startsWith(bookKey)) continue
@@ -730,7 +746,7 @@ internal object LiteratureMetadata {
         val sameSize = above.pointSize >= line.pointSize * 0.92f && line.pointSize >= above.pointSize * 0.92f
         if (!sameSize) return false
         val aboveText = polishDisplayChapterTitle(above.text)
-        return !chapterLine(aboveText) || personNameLine.matches(aboveText)
+        return !chapterLine(aboveText) || isPersonNameLine(aboveText)
     }
 
     private fun filenameContentWords(raw: String): Set<String> {
@@ -758,6 +774,32 @@ internal object LiteratureMetadata {
         val overlapped = if (need == 0) emptyList() else found.filter { sharedTitleWords(it, fileWords) >= need }
         val pool = if (overlapped.isNotEmpty()) overlapped else found
         return pool.maxWithOrNull(compareBy<String>({ sharedTitleWords(it, fileWords) }, { it.length }))
+    }
+
+    /**
+     * A large chapter replaces a PDF-info title only when the file name is the chapter,
+     * not the book. A paper title that already shares those words stays.
+     */
+    private fun chapterBeatsStoredBook(chapter: String, pdfTitle: String?, fileWords: Set<String>): Boolean {
+        if (pdfTitle == null || fileWords.isEmpty()) return false
+        val need = if (fileWords.size <= 1) fileWords.size else 2
+        val chapterHits = sharedTitleWords(chapter, fileWords)
+        if (chapterHits < need) return false
+        return chapterHits > sharedTitleWords(pdfTitle, fileWords)
+    }
+
+    /**
+     * Two or three words, optionally with a given-name initial, and no chapter word
+     * such as Royal, Society, History, or Instruments. A short title is not a byline.
+     */
+    private fun isPersonNameLine(line: String): Boolean {
+        if (!personNameLine.matches(line)) return false
+        val words = line.split(' ').filter { it.isNotEmpty() }
+        if (words.size !in 2..3) return false
+        return words.none { word ->
+            val core = word.trim { it == '.' || it == '\'' || it == '-' }.lowercase()
+            core in chapterTitleWord
+        }
     }
 
     /** Body size is the common size of the smaller prose, so a few title glyphs do not set it. */
@@ -802,7 +844,7 @@ internal object LiteratureMetadata {
             if (letterCount == 0) continue
             val affiliationOnly = letterCount < 40 && chapterAffiliation.containsMatchIn(text)
             val bylineOnly = letterCount < 40 && (
-                personNameLine.matches(text) || text.equals("abstract", true) || text.equals("summary", true)
+                isPersonNameLine(text) || text.equals("abstract", true) || text.equals("summary", true)
                 )
             if (affiliationOnly || bylineOnly) continue
             letters += letterCount
@@ -991,7 +1033,7 @@ internal object LiteratureMetadata {
         // A rights line that names a university is the cover notice, not the author's affiliation.
         if (rightsNoticeLine(after) || !opensChapter(after)) return null
         // The author sits directly above an affiliation. The chapter title sits above the author.
-        if (personNameLine.matches(title) && (chapterAffiliation.containsMatchIn(after) || after.equals("abstract", true) || after.equals("summary", true))) {
+        if (isPersonNameLine(title) && (chapterAffiliation.containsMatchIn(after) || after.equals("abstract", true) || after.equals("summary", true))) {
             return null
         }
         val look = lines.subList(nextIndex, minOf(lines.size, nextIndex + 6))
@@ -1094,7 +1136,7 @@ internal object LiteratureMetadata {
     private fun opensChapter(line: String): Boolean {
         if (line.isEmpty()) return false
         // An affiliation is not enough. The chapter still needs an author, an abstract, or a paragraph.
-        if (personNameLine.matches(line)) return true
+        if (isPersonNameLine(line)) return true
         return line.equals("abstract", true) || line.equals("summary", true)
     }
 
@@ -1121,13 +1163,13 @@ internal object LiteratureMetadata {
         for (i in header.indices) {
             val line = header[i]
             if (line.length !in 12..160 || line.last() in ".!?。！？") continue
-            if (!isUsefulTitle(line) || personNameLine.matches(line) || affiliationCue.containsMatchIn(line)) continue
+            if (!isUsefulTitle(line) || isPersonNameLine(line) || affiliationCue.containsMatchIn(line)) continue
             if (nonTitleLine.containsMatchIn(line)) continue
             val words = line.split(Regex("""\s+""")).filter { it.isNotEmpty() }
             if (words.size !in 3..22) continue
             val look = header.subList(i + 1, minOf(header.size, i + 5))
             val followedByByline = look.any { next ->
-                personNameLine.matches(next) || affiliationCue.containsMatchIn(next) ||
+                isPersonNameLine(next) || affiliationCue.containsMatchIn(next) ||
                     next.equals("abstract", true) || next.equals("summary", true)
             }
             if (followedByByline) return line

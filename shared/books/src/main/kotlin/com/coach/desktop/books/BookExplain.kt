@@ -123,6 +123,7 @@ internal data class SectionGuide(
                 text = cached.text,
                 citations = cached.citations.map { Citation(it.anchor, it.blockId, it.page) },
                 elapsedMs = 0L,
+                stanceAnswer = cached.stanceAnswer,
             ),
             recap = cached.recap,
             hardPoints = cached.hardPoints.map { SectionHardPoint(it.blockId, it.anchor, it.page, it.label, it.explanation) },

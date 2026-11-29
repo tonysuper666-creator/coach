@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.coach.protocol.BookStance
+import com.coach.protocol.BookStanceGuard
 import com.coach.ui.v7.V7TextButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -115,6 +116,13 @@ internal fun pageExplainCacheKey(page: Int, blocks: List<SourceBlock>): String {
     return "page-explain:$page:$hash"
 }
 
+internal fun pageStanceCacheKey(screenKey: String, request: ExplainStanceRequest?): String {
+    if (request == null) return screenKey
+    val guards = request.guards.map { it.wire }.sorted().joinToString(",")
+    val readThrough = request.readThroughPage.takeIf { BookStanceGuard.FICTION in request.guards }
+    return "$screenKey:stance-v1:${request.stance.wire}:$guards:$readThrough:${request.bookPages}"
+}
+
 @Composable
 internal fun <T> RetrievedPageLinks(
     sources: List<T>,
@@ -174,8 +182,10 @@ internal fun PageExplanation(
         value = null
         if (enabled && blocks.isNotEmpty()) {
             val requestedStance = currentBookStance(book, library)
-            val cached = if (library != null && requestedStance == null) {
-                withContext(Dispatchers.IO) { runCatching { library.sectionGuide(book.id, cacheKey) }.getOrNull() }
+            val stanceReq = buildStanceReq(requestedStance)
+            val guideKey = pageStanceCacheKey(cacheKey, stanceReq)
+            val cached = if (library != null) {
+                withContext(Dispatchers.IO) { runCatching { library.sectionGuide(book.id, guideKey) }.getOrNull() }
             } else null
             if (cached != null) {
                 value = ExplainResult.Done(SectionGuide.fromCached(cached).explanation)
@@ -183,7 +193,6 @@ internal fun PageExplanation(
             }
             if (explainer.loaded && explainer.identity != null) {
                 val positionRefusal = ExplainResult.Refused("这一页的段落位置无法核对，可以选中一段再问。")
-                val stanceReq = buildStanceReq(requestedStance)
                 suspend fun ask(): ExplainResult = try {
                     if (stanceReq != null) explainer.explainLessonWithStance(blocks, bookPages, stanceReq)
                     else explainer.explainLesson(blocks, bookPages)
@@ -197,14 +206,15 @@ internal fun PageExplanation(
                 if (attempt == 0 && res !== positionRefusal && res is ExplainResult.Refused && res.trouble.retry) {
                     res = ask()
                 }
-                if (res is ExplainResult.Done && library != null && requestedStance == null) {
+                if (res is ExplainResult.Done && library != null) {
                     val toCache = CachedSectionGuide(
+                        stanceAnswer = res.explanation.stanceAnswer,
                         brief = emptyList(),
                         text = res.explanation.text,
                         citations = res.explanation.citations.map { CachedCitation(it.anchor, it.blockId, it.page) },
                         recap = "",
                     )
-                    withContext(Dispatchers.IO) { runCatching { library.saveSectionGuide(book.id, cacheKey, toCache, book) } }
+                    withContext(Dispatchers.IO) { runCatching { library.saveSectionGuide(book.id, guideKey, toCache, book) } }
                 }
                 value = res
             }

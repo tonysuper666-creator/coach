@@ -13,6 +13,23 @@ class AutomaticBookStanceTest {
     @get:Rule val folder = TemporaryFolder()
 
     @Test
+    fun cachedPagePreservesLayersAndOnlyMatchesTheSameStanceAndFictionBoundary() {
+        val root = folder.root.toPath()
+        val library = TextbookLibrary(root.resolve("library"))
+        val book = library.importBook(Files.writeString(root.resolve("story.md"), "# Opening\n\nThe room was quiet."))
+        val request = ExplainStanceRequest(BookStance.ORIGINAL, setOf(BookStanceGuard.FICTION), 1, 3)
+        val key = pageStanceCacheKey("page-explain:1", request)
+        val answer = StanceAnswer(BookStance.ORIGINAL, emptyList(), noBookNotice = "这一页没有提到。")
+        library.saveSectionGuide(book.id, key, CachedSectionGuide(emptyList(), "", emptyList(), "", stanceAnswer = answer))
+        val saved = requireNotNull(library.sectionGuide(book.id, key))
+        assertEquals(answer, SectionGuide.fromCached(saved).explanation.stanceAnswer)
+        assertNotEquals(key, pageStanceCacheKey("page-explain:1", request.copy(stance = BookStance.LIFE)))
+        assertNotEquals(key, pageStanceCacheKey("page-explain:1", request.copy(readThroughPage = 2)))
+        assertNotEquals(key, pageStanceCacheKey("page-explain:1", request.copy(guards = emptySet())))
+        assertEquals("page-explain:1", pageStanceCacheKey("page-explain:1", null))
+    }
+
+    @Test
     fun readerChoiceSurvivesRestartDraftWritesAndAnotherEditionButNotAnUnrelatedNamesake() {
         val root = folder.root.toPath()
         val directory = root.resolve("library")

@@ -457,17 +457,24 @@ internal fun BookPageView(
         val inputs = BookPaginationInputs(layoutPages, widthPx, bodyHeight, typography, tableRows,
             density, layoutDirection, fontResolver, pdf, immersive, tocForLayout, openerExtraHeightPx, bodyStart)
         val basePages = if (backgroundLayout) {
-            var result by remember(state, inputs) {
+            var fullPages by remember(state, inputs) {
                 mutableStateOf(state.completedPagination?.takeIf { it.first == inputs }?.second)
             }
-            LaunchedEffect(state, inputs) {
-                if (result != null) return@LaunchedEffect
+            var localPages by remember(state, inputs) { mutableStateOf<List<BookLaidPage>?>(null) }
+            var localRange by remember(state, inputs) { mutableStateOf(IntRange.EMPTY) }
+            var firstWindowMeasured by remember(state, inputs) { mutableStateOf(false) }
+            val target = state.anchor
+            // A far jump can arrive while the full book is still being measured.
+            // Cancel only the old preview, and never feed an unrelated viewport back into the anchor.
+            val missingPage = target.importPage.takeUnless { it in localRange || fullPages != null }
+            LaunchedEffect(state, inputs, missingPage) {
+                if (missingPage == null) return@LaunchedEffect
                 // 从当前章起始导入页排到所在位置之后几页，确保章内分页边界与整本排版一致，整本排完后零跳页替换。
                 val window = withContext(Dispatchers.Default) {
                     val context = currentCoroutineContext()
                     nearChapterLayoutPages(
                         pages = layoutPages,
-                        anchor = state.anchor,
+                        anchor = target,
                         tailPages = NEAR_LAYOUT_PAGES * (if (windowsPaged) visibleColumns else 1),
                         maxPages = MAX_NEAR_LAYOUT_PAGES,
                         pdf = pdf,
@@ -476,7 +483,7 @@ internal fun BookPageView(
                     ) { context.ensureActive() }
                 }
                 if (window.pages.isNotEmpty() && window.pages.size < layoutPages.size) {
-                    result = withContext(Dispatchers.Default) {
+                    localPages = withContext(Dispatchers.Default) {
                         val context = currentCoroutineContext()
                         val workerMeasurer = TextMeasurer(fontResolver, density, layoutDirection, cacheSize = 128)
                         BookPageLayouter(workerMeasurer, density, typography, pdf, immersive)
@@ -487,7 +494,13 @@ internal fun BookPageView(
                                 bodyStart = bodyStart,
                             ) { context.ensureActive() }
                     }
+                    localRange = window.pages.first().number..window.pages.last().number
                 }
+                firstWindowMeasured = true
+            }
+            LaunchedEffect(state, inputs) {
+                if (fullPages != null) return@LaunchedEffect
+                snapshotFlow { firstWindowMeasured }.first { it }
                 // Measure with a worker-owned cache. Closing or switching views cancels this pagination.
                 val laidOut = withContext(Dispatchers.Default) {
                     val context = currentCoroutineContext()
@@ -501,9 +514,9 @@ internal fun BookPageView(
                 }
                 state.completedPagination = inputs to laidOut
                 snapshotFlow { !pointerActive }.first { it }
-                result = laidOut
+                fullPages = laidOut
             }
-            result
+            fullPages ?: localPages.takeIf { target.importPage in localRange }
         } else remember(inputs) {
             BookPageLayouter(measurer, density, typography, pdf, immersive)
                 .layout(layoutPages, widthPx, bodyHeight, emptyMap(), tableRows, tocForLayout,
@@ -552,7 +565,7 @@ internal fun BookPageView(
         }
         if (scrolling) {
             val itemHeightPx = with(density) { maxHeight.roundToPx() }.coerceAtLeast(1)
-            val gapPx = with(density) { 24.dp.roundToPx() }
+            val gapPx = with(density) { (if (immersive) 8.dp else 24.dp).roundToPx() }
             val lineAt = itemHeightPx / 3 // 阅读行：屏幕上方 1/3 处（desktop-polish 6.9）
             /** 阅读行的原文锚点 -> 视口顶边应在的位置，使该行落在屏幕上方 1/3 处。 */
             fun positionOf(anchor: BookPageAnchor): ScrollReadPosition {
@@ -590,10 +603,12 @@ internal fun BookPageView(
             // 用户滚动：把视口顶边那一行的原文位置写回锚点（不只是页首），切回翻页时能还原到这一行。
             // 进入时的位置是程序放的，不回写锚点：没动过就切回去，锚点要和切之前完全相等
             val programmatic = remember(scrollState) { arrayOf<ScrollReadPosition?>(positionOf(state.anchor)) }
+            val jumping = remember(scrollState) { booleanArrayOf(false) }
             val written = remember(scrollState) { arrayOfNulls<BookPageAnchor>(1) }
             LaunchedEffect(scrollState, basePages) {
                 snapshotFlow { scrollState.laidOut }.first { it }
                 snapshotFlow { scrollState.position }.collect { pos ->
+                    if (jumping[0] || pos != scrollState.position) return@collect
                     val set = programmatic[0]
                     // 程序刚跳过去的位置不回写，其余（用户滚动、惯性、语义滚动）都回写
                     if (set != null && set.page == pos.page && kotlin.math.abs(set.fraction - pos.fraction) * itemHeightPx <= 80) return@collect
@@ -610,7 +625,17 @@ internal fun BookPageView(
                 val target = positionOf(state.anchor)
                 val now = scrollState.position
                 val moved = target.page != now.page || kotlin.math.abs(target.fraction - now.fraction) * itemHeightPx > 80
-                if (moved) { withFrameNanos { }; programmatic[0] = target; scrollState.scrollTo(target) }
+                if (moved) {
+                    // scrollTo measures the target sheet before applying its within-sheet offset.
+                    // Neither intermediate viewport is a user scroll.
+                    jumping[0] = true
+                    try {
+                        scrollState.scrollTo(target)
+                        programmatic[0] = scrollState.position
+                    } finally {
+                        jumping[0] = false
+                    }
+                }
             }
             val viewHeight = maxHeight
             val paper = if (colors.dark) CoachV7.Dark.pgPaper else CoachV7.Light.pgPaper

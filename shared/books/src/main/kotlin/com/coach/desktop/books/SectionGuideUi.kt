@@ -431,7 +431,7 @@ internal fun InlineSelectionExplainCard(
                         Text(ReadableText.withoutCitationMarks(entry.explanation.text).ifBlank { "尚未收到回答" })
                         if (entry.explanation.text.isNotBlank()) Text("回答中断", style = MaterialTheme.typography.labelSmall)
                     } else ExplanationView(book, allBlocks, entry.explanation, entry.sentBlocks) { citation ->
-                        entry.sentBlocks.firstOrNull { it.id == citation.blockId }?.let { onOpenCitation(citation, it) }
+                        citation.sourceIn(entry.sentBlocks)?.let { onOpenCitation(citation, it) }
                     }
                 }
             }

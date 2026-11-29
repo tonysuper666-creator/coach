@@ -304,6 +304,7 @@ data class CollectionQaBlockInput(
     val page: Int,
     val timestampLabel: String? = null,
     val text: String,
+    val startUtf16: Int = 0,
 )
 
 data class CollectionQaDiscrepancyCitationInput(

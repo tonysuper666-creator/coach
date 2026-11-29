@@ -783,6 +783,97 @@ internal object CourseStore {
         }
     }
 
+    /**
+     * Atomically reads the latest topic pack row inside one SQLite transaction, preserves the latest
+     * persisted drill (never dropping or shrinking verified questions), and carries forward unknown
+     * legacy drill history when rebuilding reading materials for a legacy row.
+     */
+    fun saveTopicPackPreservingDrill(
+        db: Connection,
+        topicId: String,
+        incomingPack: CourseTopicPack,
+        sourcesHash: String,
+    ): CourseTopicPack {
+        ensureReady(db)
+        val manageTx = db.autoCommit
+        if (manageTx) db.autoCommit = false
+        try {
+            val (latestRaw, latestHash) = readTopicPackRow(db, topicId)
+            val effectiveHash = sourcesHash.ifBlank { latestHash.orEmpty() }
+            val latestPack = CourseJson.decodeTopicPack(latestRaw, fromStorage = true)
+                ?.takeIf { effectiveHash.isBlank() || it.generatedFromHash.isBlank() || it.generatedFromHash == effectiveHash }
+            val latestWasUnreadableLegacy = !latestRaw.isNullOrBlank() && latestPack == null
+            val readingBase = if (latestPack?.serverBacked == true && !incomingPack.serverBacked) {
+                latestPack
+            } else {
+                incomingPack
+            }
+            val preserved = ExamPointDrillLocal.preserve(readingBase, latestPack)
+            val merged = if (preserved.drill == null && latestWasUnreadableLegacy) {
+                preserved.copy(drillHistoryUnknown = true)
+            } else {
+                preserved
+            }
+            saveTopicPack(db, topicId, merged, effectiveHash)
+            if (manageTx) db.commit()
+            return merged
+        } catch (error: Throwable) {
+            if (manageTx) runCatching { db.rollback() }
+            throw error
+        } finally {
+            if (manageTx) db.autoCommit = true
+        }
+    }
+
+    /**
+     * Atomically reads the latest topic pack row inside one SQLite transaction, merges the updated
+     * drill onto the latest reading pack (preserving concurrent reading refreshes), and clears
+     * legacy unknown drill history once an actual drill attempt is stored.
+     */
+    fun saveTopicDrillPreservingPack(
+        db: Connection,
+        topicId: String,
+        fallbackPack: CourseTopicPack,
+        sourcesHash: String,
+        updateDrill: (latestDrill: ExamPointDrill?) -> ExamPointDrill?,
+    ): ExamPointDrill? {
+        ensureReady(db)
+        val manageTx = db.autoCommit
+        if (manageTx) db.autoCommit = false
+        try {
+            val (latestRaw, latestHash) = readTopicPackRow(db, topicId)
+            val effectiveHash = sourcesHash.ifBlank { latestHash.orEmpty() }
+            val latestPack = CourseJson.decodeTopicPack(latestRaw, fromStorage = true)
+                ?.takeIf { effectiveHash.isBlank() || it.generatedFromHash.isBlank() || it.generatedFromHash == effectiveHash }
+            val latestDrill = latestPack?.drill
+            val nextDrill = updateDrill(latestDrill)
+            if (nextDrill != null) {
+                val basePack = latestPack ?: fallbackPack
+                saveTopicPack(
+                    db,
+                    topicId,
+                    basePack.copy(drill = nextDrill, drillHistoryUnknown = false),
+                    effectiveHash,
+                )
+            }
+            if (manageTx) db.commit()
+            return nextDrill ?: latestDrill
+        } catch (error: Throwable) {
+            if (manageTx) runCatching { db.rollback() }
+            throw error
+        } finally {
+            if (manageTx) db.autoCommit = true
+        }
+    }
+
+    private fun readTopicPackRow(db: Connection, topicId: String): Pair<String?, String?> =
+        db.prepareStatement("SELECT pack_payload_json, pack_sources_hash FROM course_topics WHERE topic_id=?").use { sql ->
+            sql.setString(1, topicId)
+            sql.executeQuery().use { rs ->
+                if (rs.next()) rs.getString(1) to rs.getString(2) else null to null
+            }
+        }
+
     fun savePracticeDraft(db: Connection, courseId: String, draft: CourseTopicPracticeDraft) {
         ensureReady(db)
         val now = System.currentTimeMillis()

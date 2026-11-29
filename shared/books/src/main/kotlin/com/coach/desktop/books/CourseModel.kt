@@ -234,6 +234,7 @@ internal data class CourseTopicPack(
     val generatedFromHash: String = "",
     val serverBacked: Boolean = false,
     val drill: ExamPointDrill? = null,
+    val drillHistoryUnknown: Boolean = false,
 )
 
 internal data class CourseTopicPracticeDraft(
@@ -430,6 +431,7 @@ internal object CourseJson {
         }
         put("citations", encodeCitations(pack.citations))
         pack.drill?.let { put("drill", ExamPointDrillLocal.encode(it)) }
+        if (pack.drillHistoryUnknown) put("drillHistoryUnknown", true)
     }.toString()
 
     fun decodeTopicPack(raw: String?, fromStorage: Boolean = false): CourseTopicPack? {
@@ -481,6 +483,7 @@ internal object CourseJson {
             generatedFromHash = obj.str("generatedFromHash"),
             serverBacked = obj.bool("serverBacked", false),
             drill = (obj["drill"] as? JsonObject)?.let { ExamPointDrillLocal.decode(it) },
+            drillHistoryUnknown = obj.bool("drillHistoryUnknown", false),
         )
     }
 

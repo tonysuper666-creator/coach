@@ -220,7 +220,7 @@ internal object ExamPointDrillLocal {
                 hasVerifiedEssay = false,
             )
         }
-        if (point.hasUnreadableLegacyPack) {
+        if (point.hasUnreadableLegacyPack || point.pack?.drillHistoryUnknown == true) {
             return ExamPointQuestionDisplay(
                 state = ExamPointQuestionState.UNKNOWN_LEGACY,
                 statusText = "暂无题",
@@ -274,8 +274,15 @@ internal object ExamPointDrillLocal {
         )
     }
 
-    fun preserve(next: CourseTopicPack, previous: CourseTopicPack?): CourseTopicPack =
-        if (next.drill == null && previous?.drill != null) next.copy(drill = previous.drill) else next
+    fun preserve(next: CourseTopicPack, previous: CourseTopicPack?): CourseTopicPack {
+        val mergedDrill = when {
+            next.drill != null && previous?.drill != null -> mergePreservingExistingQuestions(next.drill, previous.drill)
+            next.drill != null -> next.drill
+            else -> previous?.drill
+        }
+        val preserveUnknown = mergedDrill == null && (next.drillHistoryUnknown || previous?.drillHistoryUnknown == true)
+        return next.copy(drill = mergedDrill, drillHistoryUnknown = preserveUnknown)
+    }
 
     fun verify(drill: ExamPointDrill, pagesByBook: Map<String, List<BookPage>>): ExamPointDrill {
         var droppedChoices = 0

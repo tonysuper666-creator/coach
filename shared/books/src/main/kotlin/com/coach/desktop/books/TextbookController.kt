@@ -2069,18 +2069,20 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
             }
             val pack = CourseAutoAligner.buildOfflineTopicPack(detail, topic, pagesByBook)
             val hash = topic.packSourcesHash.orEmpty()
-            library.withCourseDatabase { db ->
-                CourseStore.saveTopicPack(db, topic.topicId, pack, hash)
-                CourseStore.saveActiveAnchor(
-                    db,
-                    CourseActiveAnchor(
-                        courseId = courseId,
-                        topicId = topic.topicId,
-                        bookId = targetSource.bookId,
-                        page = targetPage,
-                        companionOpen = true,
-                    ),
-                )
+            examDrillSaveLock.withLock {
+                library.withCourseDatabase { db ->
+                    CourseStore.saveTopicPackPreservingDrill(db, topic.topicId, pack, hash)
+                    CourseStore.saveActiveAnchor(
+                        db,
+                        CourseActiveAnchor(
+                            courseId = courseId,
+                            topicId = topic.topicId,
+                            bookId = targetSource.bookId,
+                            page = targetPage,
+                            companionOpen = true,
+                        ),
+                    )
+                }
             }
             detail = library.withCourseDatabase { db -> CourseStore.loadCourseDetail(db, courseId, library.clock) }
         } else {
@@ -2778,16 +2780,20 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
                 }
             }
         }
-        val merged = ExamPointDrillLocal.preserve(
-            pack ?: CourseAutoAligner.buildOfflineTopicPack(detail, topic, pagesByBook),
-            topic.pack,
-        )
-        val resolved = merged.drill?.let { merged.copy(drill = ExamPointDrillLocal.verify(it, pagesByBook)) } ?: merged
-        library.withCourseDatabase { db ->
-            CourseStore.saveTopicPack(db, topicId, resolved, topic.packSourcesHash.orEmpty())
+        val candidate = (pack ?: CourseAutoAligner.buildOfflineTopicPack(detail, topic, pagesByBook)).let { p ->
+            p.drill?.let { p.copy(drill = ExamPointDrillLocal.verify(it, pagesByBook)) } ?: p
+        }
+        examDrillSaveLock.withLock {
+            library.withCourseDatabase { db ->
+                CourseStore.saveTopicPackPreservingDrill(db, topicId, candidate, topic.packSourcesHash.orEmpty())
+            }
         }
         val refreshed = library.courseDetail(courseId)
-        mutable.update { it.copy(activeCourseDetail = refreshed) }
+        mutable.update { cur ->
+            if (cur.activeCourseId == courseId || cur.activeCourseDetail?.courseId == courseId) {
+                cur.copy(activeCourseDetail = refreshed)
+            } else cur
+        }
     }
 
     suspend fun generateExamPointDrills(
@@ -2909,16 +2915,17 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
                                     return@withPermit
                                 }
                                 val verified = ExamPointDrillLocal.verify(decoded, pointPages).copy(lastError = null)
-                                val mergedDrill = ExamPointDrillLocal.mergePreservingExistingQuestions(verified, point.pack?.drill)
-                                val base = point.pack ?: CourseAutoAligner.buildOfflineTopicPack(detail, point, pointPages)
+                                val fallbackPack = point.pack ?: CourseAutoAligner.buildOfflineTopicPack(detail, point, pointPages)
                                 examDrillSaveLock.withLock {
                                     library.withCourseDatabase { db ->
-                                        CourseStore.saveTopicPack(
+                                        CourseStore.saveTopicDrillPreservingPack(
                                             db,
                                             point.topicId,
-                                            base.copy(drill = mergedDrill),
+                                            fallbackPack,
                                             point.packSourcesHash.orEmpty(),
-                                        )
+                                        ) { latestDrill ->
+                                            ExamPointDrillLocal.mergePreservingExistingQuestions(verified, latestDrill)
+                                        }
                                     }
                                 }
                                 val doneNow = completedCount.incrementAndGet()
@@ -3041,7 +3048,7 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
             }
             val existingDrill = point.pack?.drill
             val hasExistingQuestions = existingDrill != null && (existingDrill.choices.isNotEmpty() || existingDrill.essay != null)
-            val isRetry = existingDrill != null || point.hasUnreadableLegacyPack || hadTransientError
+            val isRetry = existingDrill != null || point.hasUnreadableLegacyPack || point.pack?.drillHistoryUnknown == true || hadTransientError
             val nextAttempt = if (isRetry) (existingDrill?.retryCount ?: 0) + 1 else 0
 
             val bookIds = point.sources.map { it.bookId }.distinct()
@@ -3129,20 +3136,21 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
                 lastError = null,
                 retryCount = nextAttempt,
             )
-            val merged = ExamPointDrillLocal.mergePreservingExistingQuestions(verified, existingDrill)
-            val base = point.pack ?: CourseAutoAligner.buildOfflineTopicPack(detail, point, pointPages)
-            examDrillSaveLock.withLock {
+            val fallbackPack = point.pack ?: CourseAutoAligner.buildOfflineTopicPack(detail, point, pointPages)
+            val merged = examDrillSaveLock.withLock {
                 withContext(Dispatchers.IO) {
                     library.withCourseDatabase { db ->
-                        CourseStore.saveTopicPack(
+                        CourseStore.saveTopicDrillPreservingPack(
                             db,
                             point.topicId,
-                            base.copy(drill = merged),
+                            fallbackPack,
                             point.packSourcesHash.orEmpty(),
-                        )
+                        ) { latestDrill ->
+                            ExamPointDrillLocal.mergePreservingExistingQuestions(verified, latestDrill)
+                        }
                     }
                 }
-            }
+            } ?: verified
             val refreshed = withContext(Dispatchers.IO) { library.courseDetail(courseId) }
             val refreshedPoints = refreshed.examinableTopics.filter {
                 it.weekLabel == CourseExamPoints.LABEL && it.sources.isNotEmpty()
@@ -3184,34 +3192,37 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
         errorMessage: String,
         nextAttempt: Int,
     ) {
-        val existing = point.pack?.drill
-        if (existing != null && (existing.choices.isNotEmpty() || existing.essay != null)) return
-        val failedDrill = ExamPointDrill(
-            choices = emptyList(),
-            essay = null,
-            missingChoices = existing?.missingChoices ?: 3,
-            essayMissing = existing?.essayMissing ?: false,
-            discards = existing?.discards.orEmpty(),
-            checked = existing?.checked ?: 0,
-            agreed = existing?.agreed ?: 0,
-            emptyReason = existing?.emptyReason,
-            generatorModel = existing?.generatorModel.orEmpty(),
-            checkerModel = existing?.checkerModel.orEmpty(),
-            generationVersion = 2,
-            missingBooks = existing?.missingBooks.orEmpty(),
-            lastError = errorMessage,
-            retryCount = nextAttempt,
-        )
-        val base = point.pack ?: CourseAutoAligner.buildOfflineTopicPack(detail, point, pointPages)
+        val fallbackPack = point.pack ?: CourseAutoAligner.buildOfflineTopicPack(detail, point, pointPages)
         examDrillSaveLock.withLock {
             withContext(Dispatchers.IO) {
                 library.withCourseDatabase { db ->
-                    CourseStore.saveTopicPack(
+                    CourseStore.saveTopicDrillPreservingPack(
                         db,
                         point.topicId,
-                        base.copy(drill = failedDrill),
+                        fallbackPack,
                         point.packSourcesHash.orEmpty(),
-                    )
+                    ) { latestDrill ->
+                        if (latestDrill != null && (latestDrill.choices.isNotEmpty() || latestDrill.essay != null)) {
+                            null
+                        } else {
+                            ExamPointDrill(
+                                choices = emptyList(),
+                                essay = null,
+                                missingChoices = latestDrill?.missingChoices ?: 3,
+                                essayMissing = latestDrill?.essayMissing ?: false,
+                                discards = latestDrill?.discards.orEmpty(),
+                                checked = latestDrill?.checked ?: 0,
+                                agreed = latestDrill?.agreed ?: 0,
+                                emptyReason = latestDrill?.emptyReason,
+                                generatorModel = latestDrill?.generatorModel.orEmpty(),
+                                checkerModel = latestDrill?.checkerModel.orEmpty(),
+                                generationVersion = 2,
+                                missingBooks = latestDrill?.missingBooks.orEmpty(),
+                                lastError = errorMessage,
+                                retryCount = nextAttempt,
+                            )
+                        }
+                    }
                 }
             }
         }

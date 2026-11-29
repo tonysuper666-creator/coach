@@ -502,25 +502,27 @@ internal fun BookStancePreference(book: Textbook, library: TextbookLibrary) {
         }
     }
     if (stance != null) {
-        Text("这本书怎么回答", style = MaterialTheme.typography.titleSmall)
-        if (stance.reason.isNotBlank()) {
-            val reason = if (stance.source == "locked") "自动判断原先选了「" + stance.classifiedStance.headerLabel + "」。" + stance.reason else stance.reason
-            Text(reason, style = MaterialTheme.typography.bodySmall, color = colors.fgSecondary)
-        }
-        AdjustmentPillRow(
-            label = "立场", options = BookStance.entries, selected = stance.defaultStance,
-            optionLabel = { option -> when (option) {
-                BookStance.KNOWLEDGE -> "知识"
-                BookStance.LIFE -> "人生"
-                BookStance.CLASSIC -> "古籍"
-                BookStance.ESOTERIC -> "玄学"
-                BookStance.ORIGINAL -> "只看原文"
-            } },
-            optionTag = { "book-stance-" + it.wire },
-            onSelect = ::selectStance,
-        )
-        if (stance.source == "locked") {
-            V7TextButton(onClick = { selectStance(null) }) { Text("恢复自动判断") }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            AdjustmentPillRow(
+                label = "这本书怎么回答", labelModifier = Modifier,
+                options = BookStance.entries, selected = stance.defaultStance,
+                optionLabel = { option -> when (option) {
+                    BookStance.KNOWLEDGE -> "知识"
+                    BookStance.LIFE -> "人生"
+                    BookStance.CLASSIC -> "古籍"
+                    BookStance.ESOTERIC -> "玄学"
+                    BookStance.ORIGINAL -> "只看原文"
+                } },
+                optionTag = { "book-stance-" + it.wire },
+                onSelect = ::selectStance,
+            )
+            if (stance.reason.isNotBlank()) {
+                val reason = if (stance.source == "locked") "自动判断原先选了「" + stance.classifiedStance.headerLabel + "」。" + stance.reason else stance.reason
+                Text(reason, style = MaterialTheme.typography.bodySmall, color = colors.fgSecondary)
+            }
+            if (stance.source == "locked") {
+                V7TextButton(onClick = { selectStance(null) }) { Text("恢复自动判断") }
+            }
         }
     }
     if (saveFailed) Text("这次选择没能保存，可以再选一次。", style = MaterialTheme.typography.bodySmall)

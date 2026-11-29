@@ -262,6 +262,7 @@ internal fun <T> AdjustmentPillRow(
     selected: T,
     optionLabel: (T) -> String,
     optionTag: (T) -> String,
+    labelModifier: Modifier = Modifier.width(34.dp),
     onSelect: (T) -> Unit,
 ) {
     val colors = CoachTheme.colors
@@ -275,7 +276,7 @@ internal fun <T> AdjustmentPillRow(
             label,
             style = MaterialTheme.typography.labelMedium,
             color = colors.fgSecondary,
-            modifier = Modifier.width(34.dp),
+            modifier = labelModifier,
             maxLines = 1,
         )
         Row(

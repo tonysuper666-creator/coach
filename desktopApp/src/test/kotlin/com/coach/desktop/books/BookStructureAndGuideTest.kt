@@ -772,12 +772,13 @@ ${body.split("\n\n").joinToString("\n") { "<p>$it</p>" }}
             return SectionGuideResult.Done(SectionGuide(brief, Explanation(fullText, cited, 15L), "本节界定了${context.location}的核心定位与实践要点。"))
         }
 
-        override suspend fun explainSelection(
+        override suspend fun explainSelectionWithStance(
             kind: String,
             chosen: SourceBlock,
             context: ExplainSectionContext?,
             question: String?,
             history: List<FollowUpTurn>,
+            stanceRequest: ExplainStanceRequest?,
             requestId: String,
         ): ExplainResult {
             selectionCalls += Triple(kind, context, history)

@@ -110,9 +110,10 @@ class NonIntrusiveFirstOpenAndMethodTest {
                     )
                 }
 
-                override suspend fun explain(
+                override suspend fun explainWithStance(
                     chosen: SourceBlock,
                     blocks: List<SourceBlock>,
+                    stanceRequest: ExplainStanceRequest?,
                     requestId: String,
                 ): ExplainResult {
                     explainCalls.incrementAndGet()

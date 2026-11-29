@@ -1971,7 +1971,9 @@ internal fun parseStanceSemanticVerdicts(
  * 将逐句语义复核结果应用到已通过程序关卡的 [CheckedStanceResult]（TON-2009 第 2 步 / TON-2016 第 2 步）：
  * - 「相反」：直接丢句并计入 `droppedSentences`，日志只记原因码和已核验的 anchor 编号；
  * - 「部分」且 `need=prev/next`：若相邻整句/续文在本次发送块与阅读进度之内，自动补入 `citations` 一起高亮并计作「一致」；
- *   补不了时照旧算「部分」（并计入 `partialSentences`、写原因码与 anchor 日志）；
+ *   补不了时：`dropUnexpandableNeed=true`（选段提问与讲解的生产路径，TON-2016 收口规则）直接丢句、计入 `droppedSentences`，
+ *   日志记 `PARTIAL_UNEXPANDED_<NEED>_DROP`；否则照旧算「部分」（并计入 `partialSentences`、写原因码与 anchor 日志）；
+ *   丢到整题无「本书」句时落到现有兜底句 `noBookNotice`；
  * - 「部分」且 `need=none`：保留该句，计入 `partialSentences` 并写服务端日志；
  * - 「一致」或缺失条目：保留原句。
  */

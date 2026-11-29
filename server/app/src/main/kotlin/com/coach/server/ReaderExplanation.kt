@@ -477,7 +477,8 @@ class ReaderExplanation internal constructor(private val actor: LedgerActor, pri
 
     /**
      * TON-2009 第 2 步 / TON-2016 第 1–2 步：对已通过程序关卡的「本书」句子追加一次逐句语义一致性复核。
-     * 仅在带 `stance` 请求上运行；复核判为「部分」且 `need=prev/next` 时在发送块与阅读进度内自动补引相邻整句并计作「一致」；
+     * 仅在带 `stance` 请求上运行；复核判为「部分」且 `need=prev/next` 时在发送块与阅读进度内自动补引相邻整句并计作「一致」，
+ * 补不了引的直接丢句（收口规则）；
      * 复核失败、超时或返回无法解析时回退原结果，不阻断回答。
      */
     private suspend fun verifyStanceSemantics(
@@ -529,6 +530,9 @@ class ReaderExplanation internal constructor(private val actor: LedgerActor, pri
             guards = guards,
             effectiveReadThroughPage = effectiveReadThroughPage,
             strictSinglePageOnly = strictSinglePageOnly,
+            // TON-2016 收口规则：预发缺邻句超过 2 处，复核说要补前句或后句、服务端又补不了引的句子直接丢掉；
+            // 整题丢空时落到现有兜底句（applyStanceSemanticVerdicts 里的 noBookNotice）。
+            dropUnexpandableNeed = true,
             onVerifyLog = onStanceVerifyLog,
         )
     }

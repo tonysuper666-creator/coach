@@ -349,6 +349,21 @@ class LiteratureFollowTest {
         }
         assertEquals(strong.quote, gated?.quote)
         assertEquals(1, checks)
+
+        val unmapped = FollowSentence(
+            "b",
+            4,
+            "However the archive argued that custody changed after the second inspection of the cabinets.",
+        )
+        val mapped = FollowSentence(
+            "b",
+            4,
+            "The keeper argued that the repository preserved provenance across decades.",
+        )
+        val preferred = LiteratureSections.pickStop(listOf(unmapped, mapped), { it.quote == mapped.quote }) { true }
+        assertEquals(mapped.quote, preferred?.quote)
+        val fallback = LiteratureSections.pickStop(listOf(unmapped, mapped), { false }) { true }
+        assertEquals(unmapped.quote, fallback?.quote)
     }
 
     @Test fun clippedWordBesideAFigureIsNotASection() {
@@ -391,9 +406,34 @@ class LiteratureFollowTest {
         val display = sections.first { it.title == "Display" }
         assertTrue(display.sentences.size >= 2, display.sentences.map { it.quote }.toString())
         assertTrue(display.sentences.any { "The theatre opened" in it.quote }, display.sentences.map { it.quote }.toString())
-        // "Patrons recorded…" follows a finished "Figure 1." caption. The merged candidate layer
-        // drops that capitalized line before follow runs. Follow does not invent it, so this
-        // test no longer asks the follow route to surface that sentence.
+        assertTrue(
+            display.sentences.any { "watched the demonstration" in it.quote },
+            display.sentences.map { it.quote }.toString(),
+        )
+        assertTrue(display.sentences.none { it.quote.contains("Figure 1") }, display.sentences.map { it.quote }.toString())
+        val candidates = LiteraturePassages.extractCandidates(book)
+        val pageCandidates = candidates.filter { it.anchor.pdfPage == 2 }
+        assertTrue(pageCandidates.isNotEmpty())
+        assertTrue(
+            pageCandidates.all { candidate ->
+                display.sentences.any { candidate.anchor.quoteAnchor in it.quote || it.quote in candidate.anchor.quoteAnchor }
+            },
+            pageCandidates.map { it.anchor.quoteAnchor }.toString(),
+        )
+        // "Patrons recorded…" has no blank line after a finished "Figure 1." caption, the same shape as
+        // "The dashed line indicates…" after "Figure 2:" which the candidate layer must keep out.
+        // Follow does not invent that line. When the candidate layer does return it, the section keeps it.
+        val patrons = "Patrons recorded the missing labels before the committee adjourned for summer."
+        val at = book.pages[1].text.indexOf(patrons)
+        assertTrue(at >= 0)
+        val supplied = pageCandidates.first().copy(
+            anchor = BookCompanionAnchor(2, "patrons", at, at + patrons.length, patrons),
+        )
+        val ordered = (candidates + supplied).sortedWith(compareBy({ it.anchor.pdfPage }, { it.anchor.startUtf16 }))
+        val kept = LiteratureSections.build(book, ordered)
+        val keptDisplay = kept.first { it.title == "Display" }
+        assertTrue(keptDisplay.sentences.any { patrons in it.quote }, keptDisplay.sentences.map { it.quote }.toString())
+        assertEquals(listOf("Introduction", "Display", "Sociability"), kept.map { it.title })
     }
 
     @Test fun splitHeaderAndIllustrationGarbageStayOutOfSectionTitles() {
@@ -480,6 +520,30 @@ class LiteratureFollowTest {
         assertFalse("Between Cabinet Culture" in stop.quote, stop.quote)
         assertFalse(stop.quote.lines().first().trim().startsWith("And the Public"), stop.quote)
         assertTrue(stop.quote.trim().last() == '.')
+        val glued = """
+            Between Cabinet Culture
+            And the Public Sphere
+            Of Early "Instruments
+
+            The keeper argued that the repository preserved provenance across decades.
+        """.trimIndent()
+        val trimmed = requireNotNull(LiteratureSections.pickStop(listOf(FollowSentence("b", 3, glued))) { true })
+        assertFalse("Between Cabinet Culture" in trimmed.quote, trimmed.quote)
+        assertFalse("Instruments" in trimmed.quote, trimmed.quote)
+        assertTrue(trimmed.quote.startsWith("The keeper argued"), trimmed.quote)
+
+        val quotedPages = noHeadingPages().toMutableList()
+        val quotedBody = listOf(
+            "The keeper argued that the repository preserved",
+            "provenance across decades of careful custody.",
+        ) + quotedPages[0].lines().filter { it != "The Historical Journal" }.drop(1)
+        quotedPages[0] = (
+            listOf("Between Cabinet Culture", "And the Public Sphere", "Of Early \"Instruments", "") + quotedBody
+            ).joinToString("\n")
+        val quotedBook = paper(*quotedPages.toTypedArray())
+        val quotedTitles = LiteratureSections.build(quotedBook, LiteraturePassages.extractCandidates(quotedBook)).map { it.title }
+        assertTrue(quotedTitles.size in 3..8, quotedTitles.toString())
+        assertTrue(quotedTitles.none { "Cabinet" in it || "Sphere" in it || "Instruments" in it }, quotedTitles.toString())
     }
 
     @Test fun authorAndAffiliationDoNotLetTheAbstractSwallowThePaper() {
@@ -658,6 +722,25 @@ class LiteratureFollowTest {
             wrappedMeta.title,
         )
         assertFalse("Establishing the new science" in wrappedMeta.title)
+        val quoted = """
+            Notes Rec. header
+            Between Cabinet Culture
+            And the Public Sphere
+            Of Early "Instruments
+            The keeper argued that the repository preserved
+            provenance across decades of careful custody.
+        """.trimIndent()
+        val quotedMeta = LiteratureMetadata.extract(
+            pdf = null,
+            bookId = "hunter-quoted",
+            storedTitle = "Hunter-Between-Cabinet-1989-pp122-155",
+            sourceFilename = "Hunter-Between-Cabinet-1989-pp122-155.pdf",
+            firstPagesText = listOf(cover, plate, quoted),
+        )
+        assertEquals(
+            "Between Cabinet Culture And the Public Sphere Of Early \"Instruments",
+            quotedMeta.title,
+        )
     }
 
     @Test fun importedChapterPdfShowsTheBodyTitleOnTheFollowPage() {
@@ -673,7 +756,7 @@ class LiteratureFollowTest {
             val wrapped = library.importBook(wrappedChapterPdf(root))
             val wrappedPaper = LiteratureFollow.load(library, wrapped.id)
             assertEquals(
-                "Between Cabinet Culture And the Public Sphere Of Early Instruments",
+                "Between Cabinet Culture And the Public Sphere Of Early \"Instruments",
                 wrappedPaper.title,
             )
             assertFalse("Establishing the New Science" in wrappedPaper.title, wrappedPaper.title)
@@ -874,8 +957,9 @@ class LiteratureFollowTest {
                 "Notes Rec. header" to 740f,
                 "Between Cabinet Culture" to 700f,
                 "And the Public Sphere" to 676f,
-                "Of Early Instruments" to 652f,
-                "The keeper argued that the repository preserved provenance across decades." to 600f,
+                "Of Early \"Instruments" to 652f,
+                "The keeper argued that the repository preserved" to 600f,
+                "provenance across decades of careful custody." to 576f,
             ),
         )
     }

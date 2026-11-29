@@ -227,13 +227,24 @@ internal object LiteratureSections {
         return argumentStages(book.id, usable)
     }
 
-    fun pickStop(sentences: List<FollowSentence>, accepts: (FollowSentence) -> Boolean): FollowSentence? {
-        val ranked = sentences.withIndex().sortedWith(
-            compareByDescending<IndexedValue<FollowSentence>> { score(proseAfterTitleBlock(it.value.quote)) }.thenBy { it.index },
+    fun pickStop(
+        sentences: List<FollowSentence>,
+        mapsOntoReader: (FollowSentence) -> Boolean = { true },
+        accepts: (FollowSentence) -> Boolean,
+    ): FollowSentence? {
+        val prepared = sentences.withIndex().mapNotNull { (index, sentence) ->
+            val quote = proseAfterTitleBlock(sentence.quote)
+            if (!LiteraturePassages.bodySentence(quote)) return@mapNotNull null
+            val candidate = sentence.copy(quote = quote)
+            Triple(index, candidate, mapsOntoReader(candidate))
+        }
+        val ordered = prepared.sortedWith(
+            compareByDescending<Triple<Int, FollowSentence, Boolean>> { it.third }
+                .thenByDescending { score(it.second.quote) }
+                .thenBy { it.first },
         )
-        for (item in ranked) {
-            val candidate = item.value.copy(quote = proseAfterTitleBlock(item.value.quote))
-            if (LiteraturePassages.bodySentence(candidate.quote) && accepts(candidate)) return candidate
+        for (item in ordered) {
+            if (accepts(item.second)) return item.second
         }
         return null
     }
@@ -463,7 +474,8 @@ internal object LiteratureSections {
         val words = line.split(Regex("""\s+""")).filter { it.isNotEmpty() }
         if (words.size !in 1..12) return false
         return words.all { word ->
-            word.lowercase() in smallWords || word.first().isUpperCase() || word.first().code in 0x3400..0x9fff
+            val token = word.dropWhile { it in "\"'“”‘’«»「『（([<" }.ifEmpty { word }
+            token.lowercase() in smallWords || token.first().isUpperCase() || token.first().code in 0x3400..0x9fff
         }
     }
 
@@ -805,8 +817,13 @@ internal object LiteratureFollow {
             })
         }
 
-    fun verifiedStop(library: TextbookLibrary, bookId: String, sentences: List<FollowSentence>): FollowSentence? =
-        LiteratureSections.pickStop(sentences) { sentence -> acceptsOcr(library, bookId, sentence) }
+    fun verifiedStop(library: TextbookLibrary, bookId: String, sentences: List<FollowSentence>): FollowSentence? {
+        val reader = runCatching { library.book(bookId) }.getOrNull()
+        return LiteratureSections.pickStop(sentences, { sentence ->
+            val page = reader?.page(sentence.pdfPage) ?: return@pickStop false
+            LiteratureQuoteMap.toPassage(bookId, page, sentence.quote) != null
+        }) { sentence -> acceptsOcr(library, bookId, sentence) }
+    }
 
     private fun acceptsOcr(library: TextbookLibrary, bookId: String, sentence: FollowSentence): Boolean {
         val page = runCatching { library.ocrPdfPageForGuide(bookId, sentence.pdfPage) }.getOrNull()

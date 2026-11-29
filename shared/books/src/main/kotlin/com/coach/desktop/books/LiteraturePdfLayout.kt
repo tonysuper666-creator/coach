@@ -196,6 +196,7 @@ internal object LiteratureMetadata {
         """(?i)^(?:(?:book|chapter|article)\s+)?author(?:\(s\))?\s*[:：]|^(?:editor(?:\(s\))?|pub\.?\s*year|publication\s+date|published(?:\s+in\s+print)?|source|date|year|isbn|issn|doi)\s*[:：]""",
     )
     private val titleSmallWords = setOf("of", "the", "in", "and", "a", "to", "for", "on", "or", "by", "an", "from", "with")
+    private val openingTitleMarks = "\"'“”‘’«»「『（([<"
     /** Chapter lines name societies and journals. The shared affiliation cue treats those words as bylines. */
     private val chapterAffiliation = Regex(
         """(?i)\b(?:university|college|institute|department|school\s+of|faculty|academy|museum|laboratory|hospital|clinic)\b""",
@@ -612,9 +613,8 @@ internal object LiteratureMetadata {
                     run += lines[index]
                     index++
                 }
-                val after = lines.getOrNull(index).orEmpty()
-                val sentence = after.length >= 40 && after.last() in ".!?。！？"
-                if (run.size >= 2 && sentence && !opensChapter(after)) {
+                // The first body line may be wrapped, so the period can sit on a later line.
+                if (run.size >= 2 && followedByBodySentence(lines, index)) {
                     val title = sanitizeDisplayTitle(run.joinToString(" "))
                     val key = titleKey(title)
                     val usable = key.isNotEmpty() && key != bookKey && !bookKey.startsWith(key) && !key.startsWith(bookKey) &&
@@ -676,7 +676,46 @@ internal object LiteratureMetadata {
         if (nonTitleLine.containsMatchIn(line)) return false
         val words = line.split(Regex("""\s+""")).filter { it.isNotEmpty() }
         if (words.size !in 2..18) return false
-        return words.all { word -> word.lowercase() in titleSmallWords || word.first().isUpperCase() }
+        return words.all(::titleCaseWord)
+    }
+
+    /** A wrapped chapter line can open its last word with a quotation mark. */
+    private fun titleCaseWord(word: String): Boolean {
+        val core = word.dropWhile { it in openingTitleMarks }
+        val token = core.ifEmpty { word }
+        if (token.lowercase() in titleSmallWords) return true
+        val letter = token.firstOrNull() ?: return false
+        return letter.isUpperCase()
+    }
+
+    /**
+     * Body after a wrapped chapter title may break before the period.
+     * Join a few following lines. A short finished line is not this sentence.
+     */
+    private fun followedByBodySentence(lines: List<String>, index: Int): Boolean {
+        if (index >= lines.size || opensChapter(lines[index])) return false
+        val buf = StringBuilder()
+        var cursor = index
+        var parts = 0
+        while (cursor < lines.size && parts < 4) {
+            val line = lines[cursor]
+            if (parts > 0 && opensChapter(line)) return false
+            if (buf.isNotEmpty()) buf.append(' ')
+            buf.append(line)
+            parts++
+            cursor++
+            val text = buf.toString().trim()
+            if (!endsWithSentence(text)) continue
+            return text.length >= 40
+        }
+        return false
+    }
+
+    private fun endsWithSentence(text: String): Boolean {
+        var end = text.length
+        while (end > 0 && text[end - 1] in openingTitleMarks) end--
+        if (end == 0) return false
+        return text[end - 1] in ".!?。！？"
     }
 
     private fun opensChapter(line: String): Boolean {

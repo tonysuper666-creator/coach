@@ -116,6 +116,12 @@ internal fun MyLibraryScreen(
                 collectionId = targetCollectionId,
                 question = clean,
                 overrideStance = overrideStance,
+                expandCrossLingualQuery = fallbackExplainer?.let { exp ->
+                    { queryText, bookTitles ->
+                        if (!exp.loaded) exp.load()
+                        exp.expandCollectionQuery(targetCollectionId, queryText, bookTitles)
+                    }
+                },
                 remoteAsk = { payload ->
                     if (onAskCollection != null) {
                         onAskCollection(payload)

@@ -2205,6 +2205,10 @@ internal fun TextbookReader(
                     collectionId = col.id,
                     question = q,
                     currentBookId = book.id,
+                    expandCrossLingualQuery = { queryText, bookTitles ->
+                        if (!explainer.loaded) explainer.load()
+                        explainer.expandCollectionQuery(col.id, queryText, bookTitles)
+                    },
                     remoteAsk = { payload ->
                         if (!explainer.loaded) explainer.load()
                         explainer.askCollection(payload)

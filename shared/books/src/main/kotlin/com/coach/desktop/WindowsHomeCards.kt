@@ -316,6 +316,10 @@ internal fun HostSearchDialog(
                 library = library,
                 collectionId = col.record.id,
                 question = q,
+                expandCrossLingualQuery = { queryText, bookTitles ->
+                    if (!activeExplainer.loaded) activeExplainer.load()
+                    activeExplainer.expandCollectionQuery(col.record.id, queryText, bookTitles)
+                },
                 remoteAsk = { payload ->
                     if (!activeExplainer.loaded) activeExplainer.load()
                     activeExplainer.askCollection(payload)

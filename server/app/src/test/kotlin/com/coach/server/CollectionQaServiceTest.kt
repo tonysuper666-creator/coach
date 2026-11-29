@@ -543,4 +543,37 @@ class CollectionQaServiceTest {
             dir.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun expandQueryModeReturnsSanitizedEnglishSearchTerms() = runBlocking {
+        val transport = object : CollectionQaTransport {
+            override suspend fun ask(
+                systemPrompt: String,
+                userPrompt: String,
+                friend: String?,
+                device: String?,
+                maxTokens: Int,
+            ): CollectionQaTransportReply {
+                assertTrue("translate Chinese study questions" in systemPrompt)
+                assertTrue("疫苗犹豫" in userPrompt)
+                assertEquals(256, maxTokens)
+                return CollectionQaTransportReply(
+                    text = """{"terms":["vaccine","hesitancy","疫苗","perceived risk","vaccine"]}""",
+                    servedBy = "fixture",
+                    inputTokens = 20,
+                    outputTokens = 10,
+                    ttftMs = 1,
+                    elapsedMs = 2,
+                )
+            }
+        }
+        val result = CollectionQaService(transport).ask(buildJsonObject {
+            put("mode", "expand_query")
+            put("collectionId", "__virtual_read_library__")
+            put("question", "受访者产生疫苗犹豫的原因是什么？")
+            put("bookTitles", buildJsonArray { add(JsonPrimitive("PLOS COVID-19 Vaccine Study")) })
+        })
+        val terms = result["terms"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(listOf("vaccine", "hesitancy", "perceived risk"), terms)
+    }
 }

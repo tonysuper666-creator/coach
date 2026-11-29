@@ -447,6 +447,8 @@ class OfflineModeAcceptanceTest {
                 waitUntil(timeoutMillis = 10_000) { controller.state.value.screen == BookScreen.REVIEWING }
 
                 // Reveal answer and rate GOOD while offline
+                // The screen flips before the card body is composed; wait for the button instead of asserting a frame early.
+                waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("review-show-answer").fetchSemanticsNodes().isNotEmpty() }
                 onNodeWithTag("review-show-answer").performScrollTo().performClick()
                 waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("review-rate-good").fetchSemanticsNodes().isNotEmpty() }
                 onNodeWithTag("review-rate-good").performScrollTo().performClick()

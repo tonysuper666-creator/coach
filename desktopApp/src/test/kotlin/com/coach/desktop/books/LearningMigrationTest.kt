@@ -152,7 +152,10 @@ class LearningMigrationTest {
     }
 
     private fun withService(test: suspend (Path, String, List<String>) -> Unit) = runBlocking {
-        val root = Files.createTempDirectory("learning-pullback")
+        // Short prefix on purpose: the server account directory alone is 70+ characters ("sable-" + 64 hex), and SQLite's
+        // VACUUM INTO on Windows fails with CANTOPEN once the staged backup path reaches MAX_PATH (260), which a long
+        // %TEMP% (e.g. an agent runner's per-run temp dir) plus "learning-pullback" + random digits easily does.
+        val root = Files.createTempDirectory("lp")
         val job = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val store = LedgerStore(root.resolve("service"))
         val actor = LedgerActor(job,store)

@@ -52,6 +52,9 @@ class BookVisualCaptureTest {
                     onNodeWithTag("home-read").performClick()
                     waitUntil(timeoutMillis = 20_000) { controller.state.value.screen == BookScreen.READER }
                     waitForIdle()
+                    // The reader text node is composed after the async page load; under a loaded full-package run
+                    // waitForIdle() can return before it exists. Wait for it (same pattern as TextReaderParityTest), then assert.
+                    waitUntil(timeoutMillis = 20_000) { onAllNodesWithTag("reader-text").fetchSemanticsNodes().isNotEmpty() }
                     onNodeWithTag("reader-text").assertExists()
                     val item = imported.pages.flatMap { it.illustrations }.single()
                     val blockTag = "book-block-${item.page}-${item.order}"

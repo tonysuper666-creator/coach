@@ -836,7 +836,9 @@ internal object CollectionQaRetriever {
         // A later recap can repeat a character or setting more often than the scene itself.
         // Reserve room for the first substantial mentions alongside the strongest lexical matches.
         val focusedBook = materials.singleOrNull()
-        if (focusedBook?.format == "epub" && queryProfile.chineseTerms.isNotEmpty()) {
+        // Text-flow books (EPUB, and TXT/MD classics such as 周易) carry real chapter spans from their headings.
+        val chapteredText = focusedBook?.format in chapteredTextFormats
+        if (focusedBook != null && chapteredText && queryProfile.chineseTerms.isNotEmpty()) {
             val chapters = library.book(focusedBook.bookId).chapterSpans
             for (hit in namedChapterExcerpts(chapters, question, queryProfile.chineseTerms) { page ->
                 readPage(focusedBook.bookId, page)
@@ -845,7 +847,7 @@ internal object CollectionQaRetriever {
             }
         }
         val earlyScene = earlyScenePattern.containsMatchIn(question)
-        if (focusedBook != null && candidates.isNotEmpty() && (earlyScene || focusedBook.format == "epub")) {
+        if (focusedBook != null && candidates.isNotEmpty() && (earlyScene || chapteredText)) {
             val bodyStart = focusedBodyStart ?: library.book(focusedBook.bookId).bodyStart.importPage
             val early = candidates.asSequence()
                 .filter { it.score >= candidates.first().score * 0.42 && it.page >= bodyStart }
@@ -987,13 +989,35 @@ internal object CollectionQaRetriever {
 
     internal data class ChapterExcerpt(val page: Int, val start: Int, val text: String)
 
+    private val chapteredTextFormats = setOf("epub", "txt", "md")
+    private val zhRunRegex = Regex("""[\u4e00-\u9fff]+""")
+
+    /**
+     * The chapter's own name: its last Han run of two or more characters, as before.
+     * A title whose only Han text is one character (周易's 乾, 坤) keeps that character.
+     */
+    private fun chapterName(title: String): String? {
+        val folded = foldTraditionalChinese(title)
+        zhSequenceRegex.findAll(folded).lastOrNull()?.let { return it.value }
+        return zhRunRegex.findAll(folded).singleOrNull()?.value
+    }
+
+    /**
+     * A one-character name is only named as 「X卦」; otherwise 比较 would summon 比, 需要 would summon 需.
+     * Names of two or more characters keep the old literal match.
+     */
+    private fun namedIn(name: String, foldedQuestion: String): Boolean =
+        if (name.length >= 2) name in foldedQuestion else "${name}卦" in foldedQuestion
+
     internal fun namedChapterExcerpts(
         chapters: List<BookChapterSpan>, question: String, terms: List<String>, readPage: (Int) -> String?,
     ): List<ChapterExcerpt> {
         val foldedQuestion = foldTraditionalChinese(question)
-        val titles = chapters.map { zhSequenceRegex.findAll(foldTraditionalChinese(it.title)).lastOrNull()?.value }
-        val named = titles.filterNotNull().filter { it in foldedQuestion }.toSet()
-        val topic = terms.map(::foldTraditionalChinese).distinct().filterNot { term -> named.any { term in it } }
+        val titles = chapters.map { chapterName(it.title) }
+        val named = titles.filterNotNull().filter { namedIn(it, foldedQuestion) }.toSet()
+        val topic = terms.map(::foldTraditionalChinese).distinct().filterNot { term ->
+            named.any { term in it || (it.length == 1 && "${it}卦" in term) }
+        }
         return chapters.mapIndexedNotNull { index, chapter ->
             if (titles[index] !in named) return@mapIndexedNotNull null
             val next = chapters.getOrNull(index + 1)

@@ -182,10 +182,13 @@ internal object StanceClaimSupport {
 
     /** 文言→现代常用实词同义扩展（用于古籍白话转述核验）。 */
     private val classicalGlosses: Map<Char, List<String>> = mapOf(
-        '说' to listOf("悦", "喜悦", "高兴", "开心", "愉快"),
-        '习' to listOf("温习", "复习", "练习", "实践", "实习"),
-        '朋' to listOf("朋友", "同门", "友人", "志同道合"),
-        '愠' to listOf("怨恨", "生气", "恼怒", "不满"),
+        '说' to listOf("悦", "喜悦", "高兴", "开心", "愉快", "愉悦", "快乐", "欣喜", "欢喜"),
+        '乐' to listOf("快乐", "高兴", "开心", "愉快", "愉悦", "喜悦", "欣喜", "欢喜", "欣慰"),
+        '习' to listOf("温习", "复习", "练习", "实践", "实习", "演习", "操练"),
+        '时' to listOf("按时", "时常", "经常", "适时", "随时"),
+        '朋' to listOf("朋友", "同门", "友人", "志同道合", "同道"),
+        '知' to listOf("了解", "理解", "知道", "认识", "知晓", "懂得", "赏识"),
+        '愠' to listOf("怨恨", "生气", "恼怒", "不满", "怨恼", "气恼", "生怨", "动怒", "怨", "恼", "怒"),
         '潜' to listOf("潜藏", "隐藏", "隐伏", "蛰伏"),
         '勿' to listOf("不要", "不宜", "不可", "切忌", "暂不"),
         '见' to listOf("显现", "出现", "现身", "拜见"),
@@ -336,6 +339,10 @@ internal object StanceClaimSupport {
     }
 
     private val yaoLabelRegex = Regex("""(?:初[六九]|[六九][二三四五]|上[六九]|用[九六])""")
+    /** 仅用于陈述句的篇章/结构序数与句数标记（如「第二问」「第三句」「这三问」），非书内事实数字，避免误拦 C1-A 等分段转述。 */
+    private val discourseOrdinalRegex = Regex(
+        """(?:第[一二两三四五六七八九十]+(?:句|问|反问|层|点|条|段|处|部分|则|个(?:反问|问题|要点|层次|句子))|这?[两三四五](?:句|问|连问|个?反问|层)|其[一二三四五])""",
+    )
     private val zhNonNumericIdioms = listOf(
         "千方百计", "千变万化", "千差万别", "千古", "包罗万象",
         "百分比", "百分号", "百分率", "百分之",
@@ -367,6 +374,7 @@ internal object StanceClaimSupport {
         var simp = toSimplified(text)
         if (forClaim) {
             simp = yaoLabelRegex.replace(simp, " ")
+            simp = discourseOrdinalRegex.replace(simp, " ")
         }
         for (word in zhNonNumericIdioms) {
             simp = simp.replace(word, " ")
@@ -459,8 +467,8 @@ internal object StanceClaimSupport {
             val evChars = evSimp.filter { it in '\u4e00'..'\u9fff' && it !in zhStopChars }.toSet()
             if (evChars.isEmpty()) return true
             if (claimChars.any { it in evChars }) return true
-            // 古籍文言字→现代同义词扩展核验
-            for (ch in evChars) {
+            // 古籍文言字→现代同义词扩展核验（遍历 evSimp 原字，避免「說/勿/故/名」等文言实义字被现代停用字表滤掉导致查不到释义）
+            for (ch in evSimp) {
                 val glosses = classicalGlosses[ch] ?: continue
                 if (glosses.any { it in claimSimp }) return true
             }
@@ -490,15 +498,16 @@ internal object StanceClaimSupport {
     private val clauseLeadInTerms: List<String> = listOf(
         "在已读范围内", "就已读范围", "到目前为止", "就目前读到的内容", "在这一段里", "在这段话里",
         "换句话说", "也就是说", "总体而言", "简而言之", "总的来说", "与此同时", "不仅如此",
+        "用反问的方式", "以反问的方式", "反问的方式", "最后一问", "最后一句", "第一问", "第二问", "第三问", "第一句", "第二句", "第三句",
         "借孔子之口", "文言传", "这一段", "这一节", "这一章", "这一处", "这一句", "这一爻", "这一卦",
         "说的是", "写的是", "指的是", "讲的是", "意思是", "含义是", "写明的是", "进一步",
         "原文", "书里", "书中", "本书", "该书", "此书", "经文", "爻辞", "卦辞", "象传", "象曰",
         "彖传", "彖曰", "文言", "易传", "作者", "本段", "该段", "这段", "本节", "该节", "本章", "该章",
         "王弼注", "王弼", "孔子", "老子", "梭罗", "富兰克林", "华生", "达西", "福尔摩斯", "伊丽莎白", "班纳特",
         "解释", "说明", "提到", "指出", "认为", "写明", "强调", "表示", "记载", "记述", "叙述", "转述",
-        "概括", "总结", "反问", "接着", "随后", "此外", "另外", "不过", "但是", "然而", "因此", "所以",
-        "同时", "而且", "并且", "此时", "此刻", "这时", "这里", "其中", "明确", "简括", "还说", "又说",
-        "还写", "又写", "借此", "事后", "然后",
+        "概括", "总结", "反问", "开头", "引出", "依次", "分别", "最后", "接着", "随后", "此外", "另外",
+        "不过", "但是", "然而", "因此", "所以", "同时", "而且", "并且", "此时", "此刻", "这时", "这里",
+        "其中", "明确", "简括", "还说", "又说", "还写", "又写", "借此", "事后", "然后", "问",
     ).sortedByDescending { it.length }
 
     private fun isLeadInOnlyClause(clauseText: String): Boolean {

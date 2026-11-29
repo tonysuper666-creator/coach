@@ -911,6 +911,121 @@ class LiteratureFollowTest {
         assertFalse("Instruments" in skipped.title, skipped.title)
     }
 
+    @Test fun chapterTitleJoinsSplitCapitalsAndDropsTheNoteMark() {
+        val cover = """
+            Book title: Establishing the new science: the experience of the
+            early Royal Society
+            Book author(s):
+            A. N. Other
+            Pub. year: 1989
+        """.trimIndent()
+        val polished = """
+            Notes Rec. header
+            Between Cabinet Culture
+            And the Public Sphere
+            Of Early ROY AL Instruments*†²
+            The keeper argued that the repository preserved provenance across decades.
+        """.trimIndent()
+        val meta = LiteratureMetadata.extract(
+            pdf = null,
+            bookId = "hunter-caps",
+            storedTitle = "Hunter-Between-Cabinet-1989-pp122-155",
+            sourceFilename = "Hunter-Between-Cabinet-1989-pp122-155.pdf",
+            firstPagesText = listOf(cover, polished),
+        )
+        assertEquals(
+            "Between Cabinet Culture And the Public Sphere Of Early ROYAL Instruments",
+            meta.title,
+        )
+        assertFalse("ROY AL" in meta.title, meta.title)
+        assertFalse("*" in meta.title || "†" in meta.title || "²" in meta.title, meta.title)
+        val affiliationOnly = """
+            Notes Rec. header
+            Between Cabinet Culture
+            And the Public Sphere
+            University of Cambridge
+        """.trimIndent()
+        val rejected = LiteratureMetadata.extract(
+            pdf = null,
+            bookId = "hunter-affiliation-only",
+            storedTitle = "Hunter-Between-Cabinet-1989-pp122-155",
+            sourceFilename = "Hunter-Between-Cabinet-1989-pp122-155.pdf",
+            firstPagesText = listOf(cover, affiliationOnly),
+        )
+        assertTrue(rejected.title.startsWith("Establishing the new science"), rejected.title)
+        assertFalse("Instruments" in rejected.title, rejected.title)
+        assertFalse("University" in rejected.title, rejected.title)
+        val affiliationThenBody = """
+            Notes Rec. header
+            Between Cabinet Culture
+            And the Public Sphere
+            University of Cambridge
+            The keeper argued that the repository preserved provenance across decades.
+        """.trimIndent()
+        val kept = LiteratureMetadata.extract(
+            pdf = null,
+            bookId = "hunter-affiliation-then-body",
+            storedTitle = "Hunter-Between-Cabinet-1989-pp122-155",
+            sourceFilename = "Hunter-Between-Cabinet-1989-pp122-155.pdf",
+            firstPagesText = listOf(cover, affiliationThenBody),
+        )
+        assertEquals("Between Cabinet Culture And the Public Sphere", kept.title)
+        assertFalse("University" in kept.title, kept.title)
+        val keptShortWords = """
+            Notes Rec. header
+            Between NEW YORK Culture
+            Michael Hunter
+            Abstract
+            The keeper argued that the repository preserved provenance across decades.
+        """.trimIndent()
+        val shortWords = LiteratureMetadata.extract(
+            pdf = null,
+            bookId = "hunter-short-caps",
+            storedTitle = "Hunter-Between-Cabinet-1989-pp122-155",
+            sourceFilename = "Hunter-Between-Cabinet-1989-pp122-155.pdf",
+            firstPagesText = listOf(cover, keptShortWords),
+        )
+        assertEquals("Between NEW YORK Culture", shortWords.title)
+    }
+
+    @Test fun largeTypeChapterDoesNotNeedAnAffiliation() {
+        val cover = """
+            Book title: Establishing the new science: the experience of the
+            early Royal Society
+            Book author(s):
+            A. N. Other
+            Pub. year: 1989
+        """.trimIndent()
+        val chapter = """
+            Notes Rec. header
+            Early ROY AL Instruments*
+            The keeper argued that the repository preserved provenance across decades.
+        """.trimIndent()
+        val textOnly = LiteratureMetadata.extract(
+            pdf = null,
+            bookId = "hunter-large-text",
+            storedTitle = "Hunter-Large-Chapter-1989-pp3-35",
+            sourceFilename = "Hunter-Large-Chapter-1989-pp3-35.pdf",
+            firstPagesText = listOf(cover, chapter),
+        )
+        assertTrue(textOnly.title.startsWith("Establishing the new science"), textOnly.title)
+        assertFalse("Instruments" in textOnly.title, textOnly.title)
+        val root = Files.createTempDirectory("coach-follow-large-chapter-")
+        try {
+            val library = TextbookLibrary(root.resolve("library"))
+            val imported = library.importBook(largeTypeChapterPdf(root))
+            val paper = LiteratureFollow.load(library, imported.id)
+            assertEquals("Early ROYAL Instruments", paper.title)
+            assertFalse("ROY AL" in paper.title, paper.title)
+            assertFalse("*" in paper.title, paper.title)
+            assertFalse("University" in paper.title, paper.title)
+            assertFalse("Establishing the new" in paper.title, paper.title)
+            assertEquals(paper.title, library.facingTitle(imported.id, imported.title))
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
     @Test fun importedChapterPdfShowsTheBodyTitleOnTheFollowPage() {
         val root = Files.createTempDirectory("coach-follow-chapter-")
         try {
@@ -1206,12 +1321,45 @@ class LiteratureFollowTest {
         }
     }
 
+    private data class DrawnLine(val text: String, val y: Float, val size: Float)
+
+    private fun largeTypeChapterPdf(root: Path): Path = pdfSized(
+        root,
+        "Hunter-Large-Chapter-1989-pp3-35.pdf",
+        "Hunter-Large-Chapter-1989-pp3-35",
+    ) { _ ->
+        listOf(
+            listOf(
+                DrawnLine("Book title: Establishing the new science: the experience of the", 740f, 12f),
+                DrawnLine("early Royal Society", 720f, 12f),
+                DrawnLine("Book author(s):", 690f, 12f),
+                DrawnLine("A. N. Other", 670f, 12f),
+                DrawnLine("Pub. year: 1989", 650f, 12f),
+            ),
+            listOf(
+                DrawnLine("Notes Rec. header", 750f, 11f),
+                DrawnLine("Early ROY AL Instruments*", 700f, 20f),
+                DrawnLine("The keeper argued that the repository preserved provenance across decades.", 640f, 11f),
+            ),
+        )
+    }
+
     private fun pdf(
         root: Path,
         name: String,
         title: String,
         labelStart: Int? = null,
         pages: (PDDocument) -> List<List<Pair<String, Float>>>,
+    ): Path = pdfSized(root, name, title, labelStart) { document ->
+        pages(document).map { lines -> lines.map { (text, y) -> DrawnLine(text, y, 12f) } }
+    }
+
+    private fun pdfSized(
+        root: Path,
+        name: String,
+        title: String,
+        labelStart: Int? = null,
+        pages: (PDDocument) -> List<List<DrawnLine>>,
     ): Path {
         val path = root.resolve(name)
         PDDocument().use { document ->
@@ -1223,11 +1371,11 @@ class LiteratureFollowTest {
                 document.addPage(sheet)
                 val font = PDType1Font(Standard14Fonts.FontName.HELVETICA)
                 PDPageContentStream(document, sheet).use { stream ->
-                    for ((text, y) in lines) {
+                    for (line in lines) {
                         stream.beginText()
-                        stream.setFont(font, 12f)
-                        stream.newLineAtOffset(72f, y)
-                        stream.showText(text)
+                        stream.setFont(font, line.size)
+                        stream.newLineAtOffset(72f, line.y)
+                        stream.showText(line.text)
                         stream.endText()
                     }
                 }

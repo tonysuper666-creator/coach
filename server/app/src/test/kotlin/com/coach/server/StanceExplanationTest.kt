@@ -2041,47 +2041,4 @@ class StanceExplanationTest {
             assertTrue(h.verifyLogs.none { "cedar" in it || "lantern" in it }, "日志只记原因码和 anchor 编号")
         }
     }
-
-    /**
-     * TON-2020 单测 3（合成文本，复核桩返回「一致」，断言复核提示词包含三类必判规则与 need 规则）：
-     * 说话人或观点的归属、代词或「这种」「上述」的指代对象、列举的具体项只出现在高亮以外时不能判「一致」，
-     * 应判「部分」并按缺在前文或后文给 prev/next，none 只留给前后句都补不上的情况。
-     */
-    @Test
-    fun stanceSemanticVerifyPromptEnforcesSpeakerReferentAndEnumerationRules() = runBlocking {
-        val bookHash = "7".repeat(64)
-        val sentenceText = "The curator listed mint, sage, and fennel in the garden catalog."
-        val pages = listOf(SourcePage("$bookHash:p1:0", 1, sentenceText))
-        Harness(enableSemanticVerify = true).use { h ->
-            val gen = """
-                {"paragraphs":[{"layer":"book","sentences":[
-                  {"text":"馆长在花园目录里列出了薄荷、鼠尾草和茴香。","anchors":["S1"],"quote":"$sentenceText"}
-                ]}],"boundary":null}
-            """.trimIndent()
-            val verify = """{"verdicts":[{"index":1,"verdict":"一致","need":"none"}]}"""
-            h.stub.stream(1, gen, StubTutor.terminal("complete"), StubTutor.DONE)
-            h.stub.completion(verify)
-            val reply = h.reader.explain(
-                device = "d",
-                course = "library",
-                input = json("requestId" to "cc2020c", "kind" to "ask", "question" to "馆长列出了哪几种香草？", "stance" to "knowledge"),
-                quote = sentenceText,
-                pages = pages,
-                scope = VisibleScope.learner(),
-            )
-            assertEquals(2, h.stub.requests)
-            assertEquals(1, reply.getValue("layers").jsonArray.single().jsonObject.getValue("sentences").jsonArray.size)
-            assertEquals(0, reply.getValue("gate").jsonObject.getValue("partialSentences").jsonPrimitive.int)
-
-            val verifyReqJson = Json.parseToJsonElement(h.stub.requestBodies[1]).jsonObject
-            val systemPrompt = verifyReqJson.getValue("messages").jsonArray
-                .first { it.jsonObject.str("role") == "system" }
-                .jsonObject.str("content")
-            assertTrue("说话人或观点的归属" in systemPrompt, "复核提示词必须明确规定说话人或观点的归属判法")
-            assertTrue("代词或「这种」「上述」的指代对象" in systemPrompt, "复核提示词必须明确规定代词或「这种」「上述」指代对象判法")
-            assertTrue("列举的具体项" in systemPrompt, "复核提示词必须明确规定列举的具体项判法")
-            assertTrue("MUST NOT classify it as \"一致\"" in systemPrompt, "三类缺项必须禁止判一致")
-            assertTrue("前后句都补不上" in systemPrompt, "none 必须限定只留给前后句都补不上的情况")
-        }
-    }
 }

@@ -516,9 +516,32 @@ internal class LiteratureComparisonInput(val books: List<Textbook>) {
                 val end = (obj["endUtf16"] as? JsonPrimitive)?.intOrNull ?: return null
                 val quote = (obj["quote"] as? JsonPrimitive)?.contentOrNull ?: return null
                 val page = book.page(pageNo) ?: return null
-                if (start < 0 || end > page.text.length || page.text.substring(start, end) != quote) return null
+                val (resolvedStart, resolvedEnd) = if (
+                    start in 0 until end &&
+                    end <= page.text.length &&
+                    page.text.substring(start, end) == quote
+                ) {
+                    start to end
+                } else {
+                    if (quote.isEmpty()) return null
+                    val matches = mutableListOf<Int>()
+                    var cursor = 0
+                    while (cursor <= page.text.length - quote.length) {
+                        val idx = page.text.indexOf(quote, cursor)
+                        if (idx < 0) break
+                        matches += idx
+                        cursor = idx + 1
+                    }
+                    if (matches.isEmpty()) return null
+                    val picked = if (matches.size == 1) matches.first() else matches.minBy { kotlin.math.abs(it - start.coerceAtLeast(0)) }
+                    picked to (picked + quote.length)
+                }
                 val region = page.guideRegions.firstOrNull { it.containsSentence(quote) } ?: GuideRegion(page.text)
-                return GuideExcerpt(book, BookCompanionAnchor(pageNo, "${book.id}#p$pageNo-$start", start, end, quote), region)
+                return GuideExcerpt(
+                    book,
+                    BookCompanionAnchor(pageNo, "${book.id}#p$pageNo-$resolvedStart", resolvedStart, resolvedEnd, quote),
+                    region,
+                )
             }
             fun cell(obj: JsonObject?): ComparisonCell? {
                 if (obj == null) return null

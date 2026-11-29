@@ -2025,7 +2025,10 @@ internal fun TextbookReader(
                                 draft = practiceDraft,
                                 draftReady = practiceDraftReady,
                                 library = library,
-                                onDraftChange = { persistPracticeDraft(it) },
+                                // Method inference and question generation may finish in the same frame.
+                                onDraftChange = { change ->
+                                    persistPracticeDraft(practiceDraft.copy(readingMethodJson = change.readingMethodJson))
+                                },
                                 onJumpPage = { target ->
                                     pendingNavigationIsJump = true
                                     pendingDwellJump = true
@@ -2063,7 +2066,9 @@ internal fun TextbookReader(
                                 }
                             },
                             onJumpPage = { target -> pendingNavigationIsJump = true; pendingDwellJump = true; turnTo(target) },
-                            onDraftChange = { persistPracticeDraft(it) },
+                            onDraftChange = { change ->
+                                persistPracticeDraft(change.copy(readingMethodJson = practiceDraft.readingMethodJson))
+                            },
                             onOpenAnchor = { anchor ->
                                 val targetPage = book.page(anchor.pdfPage)
                                 val exactPassage = if (targetPage != null &&

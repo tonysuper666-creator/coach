@@ -433,6 +433,7 @@ class SingleBookCompanionLiveWindowTest {
                         })
                     }
                 val book = library.importBook(fixture)
+                StudyModeStore.save(library, BookStudyPreference(bookId = book.id, userLocked = true))
                 val chapters = BookChapterResolver.chapters(book).filter { it.sectionIndices.isNotEmpty() }.take(3)
                 assertEquals(3, chapters.size)
                 chapters.forEachIndexed { i, chapter ->

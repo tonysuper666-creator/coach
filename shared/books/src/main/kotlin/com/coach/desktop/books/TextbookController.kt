@@ -116,6 +116,11 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
         val review: LocalBookReview?,
     )
     private val citationOrigins = ArrayDeque<CitationOrigin>()
+    private val batchStore = ImportBatchStore(library)
+    private val batchImports = Mutex()
+    private val retrying = ConcurrentHashMap.newKeySet<Long>()
+    private val mutableBatches = MutableStateFlow(emptyList<ImportBatch>())
+    val batches = mutableBatches.asStateFlow()
     private val actions = Mutex()
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var activeImport: BookImportControl? = null
@@ -257,6 +262,7 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
         var loadedBookId: String? = null
         try {
             action {
+                refreshImportBatches()
                 val snap = library.loadStartupSnapshot()
                 val catalog = snap.catalog
                 loadedCatalog = catalog
@@ -354,53 +360,96 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
         return importMultipleStandalone(paths, onStaged)
     }
 
-    private fun importMultipleStandalone(paths: List<Path>, onStaged: () -> Unit = {}): Job = backgroundScope.launch {
+    @Synchronized private fun refreshImportBatches(): List<ImportBatch> =
+        batchStore.read().also { mutableBatches.value = it }
+
+    private fun batchJob(onStaged: () -> Unit, work: suspend () -> Unit): Job = backgroundScope.launch {
         try {
-            val initiatingAccountKey = uploadCoordinator.currentAccountKey()
-                ?: runCatching { uploadCoordinator.resolveInitiatingAccountKey() }.getOrNull()
-            action {
-                var lastBook: Textbook? = null
-                val importedIds = mutableListOf<String>()
-                for (path in paths) {
-                    val useTier0 = library.lazyPdfExtras && path.fileName?.toString().orEmpty().endsWith(".pdf", ignoreCase = true)
-                    val staged = if (useTier0) library.stageBookImportTier0(path) else library.stageBookImport(path)
-                    persistImportOwnerIfNew(staged, initiatingAccountKey)
-                    enqueueBookForUnifiedUpload(staged.book, initiatingAccountKey)
-                    importedIds += staged.book.id
-                    lastBook = staged.book
-                }
-                val catalog = library.catalog()
-                val collections = library.collectionSummaries()
-                val reviews = library.reviews()
-                val todayQueue = library.reviewQueue()
-                val opened = lastBook ?: catalog.firstOrNull()?.let { library.book(it.id) }
-                val draft = opened?.let { library.latestChapterPracticeDraft(it.id) }
-                val focusRec = library.topHomeRecommendation(opened?.id)
-                val lastQ = loadLastQuestion(opened?.id)
-                mutable.update { current ->
-                    current.copy(
-                        catalog = catalog,
-                        collections = collections,
-                        book = opened,
-                        screen = BookScreen.HOME,
-                        prompt = null,
-                        page = opened?.readingPage ?: 1,
-                        reviews = reviews,
-                        todayQueue = todayQueue,
-                        initialized = true,
-                        activePracticeDraft = draft,
-                        focusRecommendation = focusRec,
-                        lastBookQuestion = lastQ,
-                        importNotice = BookImportNotice(
-                            System.nanoTime(),
-                            "已导入 ${paths.size} 份文件，每份各自成一本书。",
-                            bookIds = importedIds.toList(),
-                        ),
-                    )
-                }
-            }
+            batchImports.withLock { work() }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (failure: Exception) {
+            mutable.update { it.copy(error = "导入结果未能保存，请检查书库所在磁盘的可用空间。") }
         } finally {
             onStaged()
+        }
+    }
+
+    private suspend fun importAccount() = uploadCoordinator.currentAccountKey()
+        ?: runCatching { uploadCoordinator.resolveInitiatingAccountKey() }.getOrNull()
+
+    private fun importBatchItem(item: ImportBatchItem, path: Path, account: String?): Textbook? {
+        val staged = try {
+            require(Files.isRegularFile(path) && Files.isReadable(path)) { "原文件已无法读取，请重新选文件。" }
+            val recordHash: (String) -> Unit = { batchStore.hashed(item.id, it) }
+            if (library.lazyPdfExtras && path.fileName.toString().endsWith(".pdf", ignoreCase = true)) {
+                library.stageBookImportTier0(path, onHashed = recordHash)
+            } else library.stageBookImport(path, onHashed = recordHash)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (failure: Exception) {
+            val reason = failure.message.takeIf { failure is IllegalArgumentException && ReadableText.readsAsChinese(it) }
+                ?: "暂时无法读取这份文件，请确认文件完整后再试。"
+            batchStore.finish(item.id, null, reason)
+            return null
+        }
+        persistImportOwnerIfNew(staged, account)
+        batchStore.finish(item.id, staged.book.id, null)
+        enqueueBookForUnifiedUpload(staged.book, account)
+        return staged.book
+    }
+
+    private fun importMultipleStandalone(paths: List<Path>, onStaged: () -> Unit): Job = batchJob(onStaged) {
+        val account = importAccount()
+        val batchId = batchStore.start(paths)
+        val items = batchStore.read().first { it.id == batchId }.items
+        var lastBook: Textbook? = null
+        for (item in items) {
+            importBatchItem(item, checkNotNull(item.source), account)?.let { lastBook = it }
+        }
+        publishBatch(batchId, lastBook)
+    }
+
+    fun retryBatchItem(batchId: String, itemId: Long, replacement: Path? = null, onStaged: () -> Unit = {}): Job? {
+        if (!retrying.add(itemId)) {
+            onStaged()
+            return null
+        }
+        return batchJob(onStaged = {
+            retrying.remove(itemId)
+            onStaged()
+        }) {
+            val batch = batchStore.read().firstOrNull { it.id == batchId } ?: return@batchJob
+            val item = batch.failures.firstOrNull { it.id == itemId } ?: return@batchJob
+            val path = replacement ?: item.source ?: return@batchJob
+            val account = importAccount()
+            batchStore.prepare(item.id, path)
+            importBatchItem(item, path, account)
+            publishBatch(batchId, null)
+        }
+    }
+
+    private suspend fun publishBatch(id: String, lastBook: Textbook?) {
+        val batch = refreshImportBatches().first { it.id == id }
+        actions.withLock {
+            val catalog = library.catalog()
+            val current = mutable.value
+            val focus = lastBook?.takeIf { current.screen == BookScreen.HOME }
+            val draft = focus?.let { library.latestChapterPracticeDraft(it.id) }
+            val recommendation = focus?.let { library.topHomeRecommendation(it.id) }
+            val question = loadLastQuestion(focus?.id)
+            val reviews = library.reviews()
+            val todayQueue = library.reviewQueue()
+            val collections = library.collectionSummaries()
+            val notice = BookImportNotice(System.nanoTime(), batch.summary, batch.successes.distinct(),
+                batch.failures.map { "${it.name} · ${it.error}" })
+            mutable.update {
+                val shelf = it.copy(catalog = catalog, collections = collections, reviews = reviews,
+                    todayQueue = todayQueue, initialized = true, importNotice = notice)
+                if (focus == null) shelf else shelf.copy(book = focus, page = focus.readingPage,
+                    prompt = null, activePracticeDraft = draft, focusRecommendation = recommendation,
+                    lastBookQuestion = question)
+            }
         }
     }
 
@@ -718,8 +767,7 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
     }
 
     suspend fun importDroppedBooks(paths: List<Path>) {
-        if (paths.size != 1) action { throw IllegalArgumentException("请一次拖入一份教材。") }
-        else importBook(paths.single())
+        launchDroppedBooks(paths)?.join()
     }
 
     fun launchImport(path: Path, onStaged: () -> Unit = {}, password: String? = null): Job {

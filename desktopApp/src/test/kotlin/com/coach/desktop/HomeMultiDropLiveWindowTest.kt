@@ -5,6 +5,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.awt.ComposeDialog
 import androidx.compose.ui.awt.ComposeWindow
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -22,6 +23,8 @@ import java.awt.dnd.DropTargetDragEvent
 import java.awt.dnd.DropTargetDropEvent
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import javax.swing.SwingUtilities
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -83,6 +86,117 @@ class HomeMultiDropLiveWindowTest {
             edt { window.dispose() }
             root.toFile().deleteRecursively()
         }
+    }
+
+    @Test
+    fun brokenFileBetweenGoodBooksCanBeReplacedAfterReopening() {
+        assumeTrue(!GraphicsEnvironment.isHeadless())
+        val root = Files.createTempDirectory("coach-batch-repair-")
+        val directory = root.resolve("library")
+        val library = TextbookLibrary(directory, lazyPdfExtras = true)
+        val first = TextbookController(library)
+        val replacement = root.resolve("four.md").also { Files.writeString(it, "# Four\\n\\nReplacement chapter.") }
+        val entered = CountDownLatch(1)
+        val proceed = CountDownLatch(1)
+        fun open(controller: TextbookController) = edt {
+            ComposeWindow().apply {
+                title = "LearningCoach · batch repair"
+                setSize(1050, 760)
+                setContent { WindowsTextbookHost(controller) { replacement } }
+                isVisible = true
+            }
+        }
+        var window = open(first)
+        try {
+            val good = (1..3).map { n ->
+                root.resolve("sample-$n.md").also { Files.writeString(it, "# Unit $n\\n\\nSynthetic reading sample $n.") }
+            }
+            val bad = root.resolve("partial.pdf").also { Files.writeString(it, "%PDF-1.7\\ntruncated") }
+            waitFor("home") { first.state.value.initialized && node(window, "windows-host") != null }
+            dropFiles(window, listOf(good[0], bad, good[1], good[2]))
+            waitFor("partial receipt") { first.state.value.catalog.size == 3 && node(window, "book-import-toast") != null }
+            val partial = first.batches.value.single()
+            assertEquals("成功 3 份，失败 1 份", partial.summary)
+            assertEquals(bad.fileName.toString(), partial.failures.single().name)
+            assertTrue(partial.failures.single().error!!.isNotBlank())
+            click(window, "book-import-toast-close")
+            click(window, "batch-history-toggle")
+            waitFor("retry available") { node(window, "batch-retry") != null }
+            click(window, "batch-retry")
+            waitFor("failure reported again") { node(window, "book-import-toast") != null }
+            val ids = partial.successes
+            for (id in ids) {
+                library.saveReadSpot(id, 1, 3)
+                val quote = library.book(id).pages.first().text.take(1)
+                val note = BookNoteRecord("note", "v1", 1, 0, 1, quote, "local note", id, 0)
+                assertEquals(BookNoteWriteResult.Saved(1), library.saveNote(id, note, 0, "first"))
+            }
+            val notes = ids.associateWith(library::allNotes)
+            edt { window.dispose() }
+            Files.delete(bad)
+            val reopened = TextbookLibrary(directory, extractBook = { path, format, title, _, control ->
+                entered.countDown()
+                check(proceed.await(30, TimeUnit.SECONDS))
+                TextbookExtraction.extractForStaging(path, format, title, control)
+            })
+            val second = TextbookController(reopened)
+            window = open(second)
+            click(window, "batch-history-toggle")
+            waitFor("missing original") { node(window, "batch-replace") != null }
+            assertNull(node(window, "batch-retry"))
+            click(window, "batch-replace")
+            assertTrue(entered.await(20, TimeUnit.SECONDS))
+            assertNull(second.retryBatchItem(partial.id, partial.failures.single().id, replacement))
+            assertTrue(!second.state.value.busy)
+            runBlocking { second.openBook(ids.first()) }
+            assertEquals(BookScreen.READER, second.state.value.screen)
+            assertTrue(edt { ownedDialogs(window).isEmpty() })
+            proceed.countDown()
+            waitFor("completed receipt") { second.state.value.catalog.size == 4 && second.batches.value.single().failures.isEmpty() }
+            assertEquals(BookScreen.READER, second.state.value.screen)
+            assertEquals(ids.first(), second.state.value.book?.id)
+            val persisted = TextbookLibrary(directory)
+            val finalBatch = ImportBatchStore(persisted).read().single()
+            assertEquals(4, finalBatch.successes.distinct().size)
+            assertEquals(finalBatch.successes.toSet(), persisted.catalog().map { it.id }.toSet())
+            assertEquals(ids, finalBatch.successes.filter { it in ids })
+            assertEquals(notes, ids.associateWith(persisted::allNotes))
+            ids.forEach { assertEquals(1 to 3, persisted.savedReadSpot(it)) }
+        } finally {
+            proceed.countDown()
+            edt { window.dispose() }
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun interruptedReceiptRecognizesCommittedBookAfterSourceDisappears() {
+        val root = Files.createTempDirectory("coach-batch-interruption-")
+        try {
+            val directory = root.resolve("library")
+            val library = TextbookLibrary(directory)
+            val source = root.resolve("ready.md").also { Files.writeString(it, "# Ready\\n\\nSample chapter.") }
+            val pending = root.resolve("pending.md")
+            val store = ImportBatchStore(library)
+            store.start(listOf(source, pending))
+            val item = store.read().single().items.first()
+            val staged = library.stageBookImport(source, onHashed = { store.hashed(item.id, it) })
+            // Stop at the boundary between committing the book and writing its receipt.
+            Files.delete(source)
+            val reopened = TextbookLibrary(directory)
+            val restored = ImportBatchStore(reopened).read().single()
+            assertEquals(listOf(staged.book.id), restored.successes)
+            assertNull(restored.items.first().source)
+            assertEquals(pending, restored.failures.single().source)
+            assertEquals(1, reopened.catalog().size)
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    private fun click(window: ComposeWindow, tag: String) {
+        waitFor(tag) { node(window, tag) != null }
+        edt { assertTrue(node(window, tag)!!.config[SemanticsActions.OnClick].action!!.invoke()) }
     }
 
     /** Drives the window's real AWT drop target (the one the host's file-drop modifier installs). */

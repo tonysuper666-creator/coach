@@ -108,6 +108,7 @@ internal class TextbookLibrary(
         )
         database().use(::installLibraryRecordTimes)
         database().use(::ensurePageProblems)
+        database().use(ImportBatchStore::install)
     }
     private fun database(): Connection = DriverManager.getConnection("jdbc:sqlite:${directory.resolve("library.sqlite")}").apply {
         createStatement().use { sql ->
@@ -1097,6 +1098,7 @@ internal class TextbookLibrary(
         source: Path,
         control: BookImportControl = BookImportControl(),
         password: String? = null,
+        onHashed: (String) -> Unit = {},
     ): StagedBookImport {
         control.report(0, 0)
         require(Files.isRegularFile(source)) { "请选择一份教材文件，文件夹不能直接导入。" }
@@ -1105,6 +1107,7 @@ internal class TextbookLibrary(
         val stage = directory.resolve(".import-${UUID.randomUUID()}")
         try {
             val (id, fileBytes) = stageCopyAndHash(source, control, stage)
+            onHashed(id)
             maybeUnlockStagedPdf(stage, password)
             if (catalog().any { it.id == id }) return StagedBookImport(book(id), alreadyExisted = true)
             val format = BookFormats.detect(stage, source.fileName.toString())
@@ -1128,6 +1131,7 @@ internal class TextbookLibrary(
         source: Path,
         control: BookImportControl = BookImportControl(),
         password: String? = null,
+        onHashed: (String) -> Unit = {},
     ): StagedBookImport {
         control.report(0, 0)
         require(Files.isRegularFile(source)) { "请选择一份教材文件，文件夹不能直接导入。" }
@@ -1136,6 +1140,7 @@ internal class TextbookLibrary(
         val stage = directory.resolve(".import-${UUID.randomUUID()}")
         try {
             val (id, fileBytes) = stageCopyAndHash(source, control, stage)
+            onHashed(id)
             maybeUnlockStagedPdf(stage, password)
             if (catalog().any { it.id == id }) return StagedBookImport(book(id), alreadyExisted = true)
             val format = BookFormats.detect(stage, source.fileName.toString())

@@ -103,7 +103,7 @@ internal fun BookImportToast(
     val hasActions = bookIds.size >= 2 && (onMergeIntoCourse != null || onBuildBooklist != null)
     LaunchedEffect(notice.id) {
         // 带按钮的提示条要留够点击时间，其余照旧很快消失。
-        kotlinx.coroutines.delay(if (hasActions) 12_000 else 4_000)
+        kotlinx.coroutines.delay(if (hasActions || notice.failures.isNotEmpty()) 12_000 else 4_000)
         onDismiss(notice.id)
     }
     val colors = CoachTheme.colors
@@ -138,6 +138,11 @@ internal fun BookImportToast(
                     .padding(horizontal = 4.dp, vertical = 2.dp)
                     .testTag("book-import-toast-close"),
             )
+        }
+        if (notice.failures.isNotEmpty()) {
+            Column(Modifier.heightIn(max = 100.dp).verticalScroll(rememberScrollState())) {
+                notice.failures.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.surface1) }
+            }
         }
         if (hasActions) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

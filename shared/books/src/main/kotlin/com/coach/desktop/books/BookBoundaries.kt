@@ -44,11 +44,13 @@ internal object BookBoundaries {
             ?: nodes.firstOrNull { it.kind in setOf(TocNodeKind.SECTION, TocNodeKind.SUBSECTION, TocNodeKind.APPENDIX) }
 
     private val substantiveIntroduction = Regex("""(?i)^Introduction(?:\s+and\s+.+)?[.:]?$""")
+    private val editorialIntroduction = Regex("""(?i)^Introduction\s+and\s+Analysis[.:]?$""")
 
     fun openingNode(nodes: List<BookTocNode>): BookTocNode? {
         val firstChapter = firstChapter(nodes)
         return nodes.takeWhile { it.id != firstChapter?.id }.firstOrNull {
-            it.source == HeadingSource.EPUB_TOC && substantiveIntroduction.matches(it.title)
+            it.source == HeadingSource.EPUB_TOC && substantiveIntroduction.matches(it.title) &&
+                !editorialIntroduction.matches(it.title)
         } ?: firstChapter
     }
 

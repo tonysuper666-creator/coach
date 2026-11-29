@@ -32,7 +32,7 @@ internal data class BookTocNode(
 
 private val BookTocNode.usesSourceOffset: Boolean
     get() = source == HeadingSource.EPUB_TOC || source == HeadingSource.MANUAL || source == HeadingSource.TEXT_LAYOUT ||
-        (startOffset > 0 && (source == HeadingSource.PDF_OUTLINE || source == HeadingSource.TYPOGRAPHY))
+        (startOffset > 0 && source in setOf(HeadingSource.PDF_OUTLINE, HeadingSource.TYPOGRAPHY, HeadingSource.HEADING_RULE))
 
 /**
  * AI/study chunk (`book_study_chunks`) mapped onto a canonical TOC leaf node.
@@ -81,6 +81,8 @@ internal object BookTocWaterfall {
         RegexOption.IGNORE_CASE,
     )
     private val BOOK_PREFIX = Regex("""(?i)^Book\s+([IVXLC]+|\d+)[.:]\s+.+$""")
+    private val EPUB_BOOK_CHAPTER = Regex("""(?i)^Book\s+([IVXLCDM]+|\d{1,4})\.?$""")
+    private val EPUB_OPENING_CREDIT = Regex("""(?i)^(?:Translated\s+by\s+.+|(?:Persons|Characters)\s+of\s+the\s+Dialogue)[.:]?$""")
     private val ROMAN_CHAPTER = Regex("""^([IVXLC]+)\.?\s+([A-Z][A-Z\s’'—-]{2,})$""")
     private val FRONT_EXTRA = Regex("""(?i)^(?:Illustrations|List of Illustrations|Introductory Note|\d{4}|\p{L}+[ ]*copyright)[.:]?$""")
     private val LICENSE_TITLE = Regex("""(?i)^(?:The Full )?Project Gutenberg.*License.*$""")
@@ -392,7 +394,9 @@ internal object BookTocWaterfall {
                 pdfHeadingOffset(pageByNumber[it.page]?.text.orEmpty(), it.title) else it.startOffset
             RawCandidate(it.title, it.level, it.page, null, it.source, startOffset = offset)
         }
-        val effectiveTypo by lazy { typographyLines.ifEmpty { deriveTypographyFromLayouts(pages) } }
+        val effectiveTypo by lazy {
+            deriveTypographyFromLayouts(pages.filter { it.number !in typographyLines }) + typographyLines
+        }
         val abstract = format == "pdf" && LiteratureMetadata.hasOpeningAbstract(pageByNumber[1]?.text.orEmpty())
         val printed = if (abstract && !willStageASucceed(externalOutline, totalPages, abstract)) {
             paperHeadings(pages, effectiveTypo)
@@ -429,7 +433,8 @@ internal object BookTocWaterfall {
         val finalNodes = stageC.nodes
         val finalConf = stageC.confidence
         val finalSource = stageC.source
-        val refinedRoles = refinePageRolesWithToc(pages, initialRoles, finalNodes, byPage, authoritativeFrontMatter = false, nativeBodyStart = nativeBodyStart)
+        val refinedRoles = refinePageRolesWithToc(pages, initialRoles, finalNodes, byPage,
+            authoritativeFrontMatter = openings.isNotEmpty(), nativeBodyStart = nativeBodyStart)
         val (chunks, sections, lessons) = buildStudyChunks(bookId, bookTitle, pages, refinedRoles, finalNodes, byPage, nativeBodyStart)
         return WaterfallOutcome(finalNodes, chunks, sections, lessons, refinedRoles, finalSource.name, finalConf, allBlocks)
     }
@@ -601,16 +606,24 @@ internal object BookTocWaterfall {
             }
         } else candidates
 
-        val firstExplicitChapter = if (epub) effectiveCandidates.indexOfFirst { cand ->
-            classifyOutlineLabel(cand.rawTitle, cand.rawLevel).let { info ->
+        val preClassified = effectiveCandidates.mapIndexed { index, cand ->
+            val classified = classifyOutlineLabel(cand.rawTitle, cand.rawLevel)
+            val volume = if (epub) EPUB_BOOK_CHAPTER.matchEntire(classified.title) else null
+            if (volume == null) classified else {
+                val hasChapters = effectiveCandidates.asSequence().drop(index + 1)
+                    .takeWhile { it.rawLevel > cand.rawLevel }.any { CHAPTER_EXPLICIT.matches(it.rawTitle) }
+                classified.copy(kind = if (hasChapters) TocNodeKind.PART else TocNodeKind.CHAPTER,
+                    numberLabel = volume.groupValues[1])
+            }
+        }
+        fun isExplicitEpubChapter(index: Int): Boolean {
+            val cand = effectiveCandidates[index]
+            return preClassified[index].let { info ->
                 info.kind == TocNodeKind.CHAPTER && info.numberLabel != null
             } || (cand.rawLevel <= 3 && ROMAN_CHAPTER.matches(cand.rawTitle))
-        } else -1
-        val lastExplicitChapter = if (firstExplicitChapter >= 0) effectiveCandidates.indexOfLast {
-            (classifyOutlineLabel(it.rawTitle, it.rawLevel).let { info ->
-                info.kind == TocNodeKind.CHAPTER && info.numberLabel != null
-            }) || (it.rawLevel <= 3 && ROMAN_CHAPTER.matches(it.rawTitle))
-        } else -1
+        }
+        val firstExplicitChapter = if (epub) effectiveCandidates.indices.firstOrNull(::isExplicitEpubChapter) ?: -1 else -1
+        val lastExplicitChapter = if (firstExplicitChapter >= 0) effectiveCandidates.indices.last(::isExplicitEpubChapter) else -1
         var seenChapter = false
         var lastChapterNum: Int? = null
         var currentBodyRawLevel: Int? = null
@@ -619,7 +632,6 @@ internal object BookTocWaterfall {
         // while a chapter-nested "Glossary" or "References" stays a section of its chapter.
         val ancestors = ArrayDeque<Pair<Int, TocNodeKind>>()
         val matterAncestors = ArrayDeque<Pair<Int, TocNodeKind>>()
-        val preClassified = effectiveCandidates.map { classifyOutlineLabel(it.rawTitle, it.rawLevel) }
         val filtered = effectiveCandidates.mapIndexedNotNull { index, cand ->
             val classified = preClassified[index]
             val nativeOutline = epub || cand.source == HeadingSource.PDF_OUTLINE
@@ -671,6 +683,13 @@ internal object BookTocWaterfall {
                 cand.source == HeadingSource.PDF_OUTLINE && classified.title.endsWith(".pdf", ignoreCase = true) ->
                     classified.copy(isScaffoldNoise = true)
                 inherited != null -> classified.copy(kind = inherited)
+                epub && index < firstExplicitChapter &&
+                    (normTitleCompare == normalizeComparable(classified.title) || EPUB_OPENING_CREDIT.matches(classified.title)) ->
+                    classified.copy(isScaffoldNoise = true)
+                nativeOutline && nestedUnderChapter && classified.kind == TocNodeKind.CHAPTER &&
+                    CHAPTER_LEADING_NUM.matches(classified.title) ->
+                    classified.copy(kind = if (directParent == TocNodeKind.CHAPTER) TocNodeKind.SECTION else TocNodeKind.SUBSECTION,
+                        chapterNumberHint = null)
                 chroniclePartMode && ClassicalAnnotationLayer.isShijiPartTitle(classified.title) ->
                     classified.copy(kind = TocNodeKind.PART)
                 chroniclePartMode && classified.title.startsWith("史記 ") ->
@@ -1321,7 +1340,10 @@ internal object BookTocWaterfall {
             }
         }
         if (openings.isNotEmpty()) {
-            val raw = openings.map { RawCandidate(it.title, 1, it.page, null, it.source, TocNodeKind.CHAPTER) }
+            val raw = openings.map {
+                val kind = if (BOOK_PREFIX.matches(it.title)) TocNodeKind.PART else TocNodeKind.CHAPTER
+                RawCandidate(it.title, it.level, it.page, null, it.source, kind, it.startOffset)
+            }
             return StageCResult(buildCanonicalNodes(bookId, totalPages, raw, 0.90), HeadingSource.HEADING_RULE, 0.90)
         }
         val bodyPages = pages.filter { (pageRoles[it.number] ?: BookPageRole.BODY) == BookPageRole.BODY }
@@ -1526,6 +1548,29 @@ internal object BookTocWaterfall {
 
     // ---- Decoupled AI Study Chunks Builder (400-char merge + 4000-char sentence split) ----
 
+    /** A scan may leave the previous chapter and the next opening in the same OCR text block. */
+    internal fun studyBlocksAtOcrOpenings(
+        pages: List<BookPage>,
+        tocNodes: List<BookTocNode>,
+        blocks: List<SourceBlock>,
+    ): List<SourceBlock> {
+        val openings = tocNodes.filter {
+            it.kind == TocNodeKind.CHAPTER && it.source == HeadingSource.HEADING_RULE && it.startOffset > 0
+        }.groupBy({ it.startPage }, { it.startOffset })
+        if (openings.isEmpty()) return blocks
+        val pageText = pages.filter { it.ocr && it.number in openings }.associate { it.number to it.text }
+        if (pageText.isEmpty()) return blocks
+        return blocks.flatMap { block ->
+            val text = pageText[block.page] ?: return@flatMap listOf(block)
+            val cuts = openings.getValue(block.page).filter { it > block.start && it < block.end }.distinct().sorted()
+            if (cuts.isEmpty() || block.end > text.length) return@flatMap listOf(block)
+            (listOf(block.start) + cuts + block.end).zipWithNext { start, end ->
+                val id = if (start == block.start) block.id else "${block.id.substringBeforeLast(':')}:$start"
+                block.copy(id = id, start = start, end = end, text = text.substring(start, end))
+            }
+        }
+    }
+
     internal fun buildStudyChunks(
         bookId: String,
         bookTitle: String,
@@ -1557,9 +1602,11 @@ internal object BookTocWaterfall {
                 if (hasPrecedingFrontMatter || hasLeadingBoilerplate) BookPageAnchor(open.startPage, open.startOffset) else null
             }
 
-        val activeBlocks = pages.asSequence()
-            .filter { it.number in activePages }
+        val bodyBlocks = pages.asSequence()
+            .filter { it.number in activePages && (firstBodyAnchor == null || it.number >= firstBodyAnchor.importPage) }
             .flatMap { byPage[it.number].orEmpty().asSequence() }
+            .toList()
+        val activeBlocks = studyBlocksAtOcrOpenings(pages, tocNodes, bodyBlocks).asSequence()
             .mapNotNull { rawBlock ->
                 val block = if (firstBodyAnchor != null && rawBlock.page == firstBodyAnchor.importPage && firstBodyAnchor.offsetUtf16 > 0) {
                     if (rawBlock.end <= firstBodyAnchor.offsetUtf16) return@mapNotNull null

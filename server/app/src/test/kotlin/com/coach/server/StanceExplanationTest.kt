@@ -1377,16 +1377,15 @@ class StanceExplanationTest {
             assertEquals(2, h.stub.requests, "带 stance 且有本书句时应执行一次生成加一次复核")
             val layers = reply.getValue("layers").jsonArray
             val sents = layers.single().jsonObject.getValue("sentences").jsonArray
-            assertEquals(2, sents.size, "施受颠倒句必须丢弃，一致句与部分句保留")
+            assertEquals(1, sents.size, "施受颠倒句与 need=none 部分句必须丢弃，一致句保留（TON-2020 收口规则）")
             assertEquals("青石不被风雨改变，依然立在山谷中。", sents[0].jsonObject.str("text"))
-            assertEquals("因为山泉清澈，所以溪水甘甜。", sents[1].jsonObject.str("text"))
             val gate = reply.getValue("gate").jsonObject
-            assertEquals(1, gate.getValue("droppedSentences").jsonPrimitive.int)
-            assertEquals(1, gate.getValue("partialSentences").jsonPrimitive.int)
+            assertEquals(2, gate.getValue("droppedSentences").jsonPrimitive.int)
+            assertEquals(0, gate.getValue("partialSentences").jsonPrimitive.int)
             assertEquals(
                 listOf(
                     "COACH stance.verify stance=knowledge verdict=CONTRADICT anchors=S1",
-                    "COACH stance.verify stance=knowledge verdict=PARTIAL anchors=S2",
+                    "COACH stance.verify stance=knowledge verdict=PARTIAL_NONE_DROP anchors=S2",
                 ),
                 h.verifyLogs,
             )
@@ -1540,8 +1539,8 @@ class StanceExplanationTest {
     }
 
     /**
-     * TON-2016 收口规则（合成文本）：复核说「部分」且要补后句、服务端补不了引（已到原文末尾）的句子直接丢掉，
-     * 同题其他句子照留；「部分」且 `need=none` 的照旧保留并计作「部分」，不在丢弃之列。
+     * TON-2016 / TON-2020 收口规则（合成文本）：复核说「部分」且补不了引（含 `need=next` 到底和 `need=none`）的句子直接丢掉，
+     * 同题一致句子照留；整题丢空时落到现有兜底句。
      */
     @Test
     fun stanceSemanticVerifyDropsUnexpandableNeedButKeepsOtherSentences() = runBlocking {
@@ -1571,21 +1570,47 @@ class StanceExplanationTest {
             )
             assertEquals(2, h.stub.requests, "丢句不得增加额外模型调用")
             val sents = reply.getValue("layers").jsonArray.single().jsonObject.getValue("sentences").jsonArray
-            assertEquals(2, sents.size, "只丢补不了引的那一句，同题其他句子照留")
+            assertEquals(1, sents.size, "一致句照留，need=none 与补不了引的部分句均丢掉")
             assertEquals(first, sents[0].jsonObject.getValue("citations").jsonArray.single().jsonObject.str("quote"))
-            assertEquals(second, sents[1].jsonObject.getValue("citations").jsonArray.single().jsonObject.str("quote"))
+            assertFalse(second in reply.getValue("layers").toString(), "need=none 部分句按 TON-2020 收口规则丢掉")
             assertFalse(last in reply.getValue("layers").toString(), "丢掉的句子不得留在回答里")
             assertEquals(JsonNull, reply.getValue("noBookNotice"), "还有「本书」句时不出兜底句")
             val gate = reply.getValue("gate").jsonObject
-            assertEquals(1, gate.getValue("droppedSentences").jsonPrimitive.int)
-            assertEquals(1, gate.getValue("partialSentences").jsonPrimitive.int, "need=none 的「部分」照旧保留")
+            assertEquals(2, gate.getValue("droppedSentences").jsonPrimitive.int)
+            assertEquals(0, gate.getValue("partialSentences").jsonPrimitive.int)
             assertEquals(
                 listOf(
-                    "COACH stance.verify stance=life verdict=PARTIAL anchors=S1",
+                    "COACH stance.verify stance=life verdict=PARTIAL_NONE_DROP anchors=S1",
                     "COACH stance.verify stance=life verdict=PARTIAL_UNEXPANDED_NEXT_DROP anchors=S1",
                 ),
                 h.verifyLogs,
             )
+        }
+        // 整题只有一条「部分 + need=none」时，丢空后落到现有兜底句
+        Harness(enableSemanticVerify = true).use { h ->
+            val gen = """
+                {"paragraphs":[{"layer":"book","sentences":[
+                  {"text":"兄长很快同意了，学徒省下了一半费用。","anchors":["S1"],"quote":"He quickly agreed to it"}
+                ]}],"boundary":null}
+            """.trimIndent()
+            val verify = """{"verdicts":[{"index":1,"verdict":"部分","need":"none"}]}"""
+            h.stub.stream(1, gen, StubTutor.terminal("complete"), StubTutor.DONE)
+            h.stub.completion(verify)
+            val reply = h.reader.explain(
+                device = "d",
+                course = "library",
+                input = json("requestId" to "cc2020e", "kind" to "ask", "question" to "他怎么省钱的？", "stance" to "life"),
+                quote = "He quickly agreed to it",
+                pages = pages,
+                scope = VisibleScope.learner(),
+            )
+            assertEquals(2, h.stub.requests, "丢句不得增加额外模型调用")
+            assertTrue(reply.getValue("layers").jsonArray.none { it.jsonObject.str("layer") == "book" })
+            assertEquals(BookStanceCopy.noBookFallback(emptySet()), reply.str("noBookNotice"), "整题丢空必须落到现有兜底句")
+            val gate = reply.getValue("gate").jsonObject
+            assertEquals(1, gate.getValue("droppedSentences").jsonPrimitive.int)
+            assertEquals(0, gate.getValue("partialSentences").jsonPrimitive.int)
+            assertEquals(listOf("COACH stance.verify stance=life verdict=PARTIAL_NONE_DROP anchors=S1"), h.verifyLogs)
         }
     }
 
@@ -1921,6 +1946,139 @@ class StanceExplanationTest {
                 findAdjacentCitation(nextSentence, StanceAdjacentNeed.NEXT, StanceSourcePack(order), BookStance.ESOTERIC, emptySet()),
                 "need=next 不得补引后页",
             )
+        }
+    }
+
+    /**
+     * TON-2020 单测 1（合成文本，缺说话人）：
+     * 复核桩返回「部分 + prev」，说话人在同块前一句内，能自动补引并计为「一致」，不增加模型调用。
+     */
+    @Test
+    fun stanceSemanticVerifyExpandsMissingSpeakerFromPrevInBlock() = runBlocking {
+        val bookHash = "5".repeat(64)
+        val speakerIntro = "师曰：先问学者何以守信。"
+        val spokenLine = "言行相顾，方为可信之人。"
+        val block = "$speakerIntro$spokenLine"
+        val pages = listOf(SourcePage("$bookHash:p2:40", 2, block))
+        Harness(enableSemanticVerify = true).use { h ->
+            val gen = """
+                {"paragraphs":[{"layer":"book","sentences":[
+                  {"text":"老师称言行相顾方为可信之人。","anchors":["S1"],"quote":"$spokenLine"}
+                ]}],"boundary":null}
+            """.trimIndent()
+            val verify = """{"verdicts":[{"index":1,"verdict":"部分","need":"prev"}]}"""
+            h.stub.stream(1, gen, StubTutor.terminal("complete"), StubTutor.DONE)
+            h.stub.completion(verify)
+            val reply = h.reader.explain(
+                device = "d",
+                course = "library",
+                input = json("requestId" to "cc2020a", "kind" to "ask", "question" to "谁说了可信之人的标准？", "stance" to "classic"),
+                quote = spokenLine,
+                pages = pages,
+                scope = VisibleScope.learner(),
+            )
+            assertEquals(2, h.stub.requests, "补引不得增加额外模型调用")
+            val cites = reply.getValue("layers").jsonArray.single().jsonObject
+                .getValue("sentences").jsonArray.single().jsonObject
+                .getValue("citations").jsonArray
+            assertEquals(2, cites.size, "缺说话人且 need=prev 时必须补入块内前句")
+            assertEquals(speakerIntro, cites[0].jsonObject.str("quote"))
+            assertEquals(40, cites[0].jsonObject.getValue("startUtf16").jsonPrimitive.int)
+            assertEquals(40 + speakerIntro.length, cites[0].jsonObject.getValue("endUtf16").jsonPrimitive.int)
+            assertEquals(spokenLine, cites[1].jsonObject.str("quote"))
+            val gate = reply.getValue("gate").jsonObject
+            assertEquals(0, gate.getValue("partialSentences").jsonPrimitive.int, "补引成功后计为一致")
+            assertEquals(0, gate.getValue("droppedSentences").jsonPrimitive.int)
+            assertEquals(listOf("COACH stance.verify stance=classic verdict=PARTIAL_EXPANDED_PREV anchors=S1"), h.verifyLogs)
+            assertTrue(h.verifyLogs.none { "守信" in it || "言行相顾" in it }, "日志只记原因码和 anchor 编号")
+        }
+    }
+
+    /**
+     * TON-2020 单测 2（合成文本，缺指代）：
+     * 复核桩返回「部分 + prev」，代词/「这种」的指代对象在同块前一句内，能自动补引并计为「一致」，不增加模型调用。
+     */
+    @Test
+    fun stanceSemanticVerifyExpandsMissingReferentFromPrevInBlock() = runBlocking {
+        val bookHash = "6".repeat(64)
+        val referentSent = "The inspector kept a cedar ledger of every lantern along the pier."
+        val pronounSent = "This record settled every dispute about the winter watch."
+        val block = "$referentSent $pronounSent"
+        val pages = listOf(SourcePage("$bookHash:p4:60", 4, block))
+        Harness(enableSemanticVerify = true).use { h ->
+            val gen = """
+                {"paragraphs":[{"layer":"book","sentences":[
+                  {"text":"这种雪松木灯具台账解决了冬季值守的全部争议。","anchors":["S1"],"quote":"$pronounSent"}
+                ]}],"boundary":null}
+            """.trimIndent()
+            val verify = """{"verdicts":[{"index":1,"verdict":"部分","need":"prev"}]}"""
+            h.stub.stream(1, gen, StubTutor.terminal("complete"), StubTutor.DONE)
+            h.stub.completion(verify)
+            val reply = h.reader.explain(
+                device = "d",
+                course = "library",
+                input = json("requestId" to "cc2020b", "kind" to "ask", "question" to "是什么解决了争议？", "stance" to "knowledge"),
+                quote = pronounSent,
+                pages = pages,
+                scope = VisibleScope.learner(),
+            )
+            assertEquals(2, h.stub.requests, "补引不得增加额外模型调用")
+            val cites = reply.getValue("layers").jsonArray.single().jsonObject
+                .getValue("sentences").jsonArray.single().jsonObject
+                .getValue("citations").jsonArray
+            assertEquals(2, cites.size, "缺指代且 need=prev 时必须补入块内前句")
+            assertEquals(referentSent, cites[0].jsonObject.str("quote"))
+            assertEquals(60, cites[0].jsonObject.getValue("startUtf16").jsonPrimitive.int)
+            assertEquals(60 + referentSent.length, cites[0].jsonObject.getValue("endUtf16").jsonPrimitive.int)
+            assertEquals(pronounSent, cites[1].jsonObject.str("quote"))
+            val gate = reply.getValue("gate").jsonObject
+            assertEquals(0, gate.getValue("partialSentences").jsonPrimitive.int, "补引成功后计为一致")
+            assertEquals(0, gate.getValue("droppedSentences").jsonPrimitive.int)
+            assertEquals(listOf("COACH stance.verify stance=knowledge verdict=PARTIAL_EXPANDED_PREV anchors=S1"), h.verifyLogs)
+            assertTrue(h.verifyLogs.none { "cedar" in it || "lantern" in it }, "日志只记原因码和 anchor 编号")
+        }
+    }
+
+    /**
+     * TON-2020 单测 3（合成文本，复核桩返回「一致」，断言复核提示词包含三类必判规则与 need 规则）：
+     * 说话人或观点的归属、代词或「这种」「上述」的指代对象、列举的具体项只出现在高亮以外时不能判「一致」，
+     * 应判「部分」并按缺在前文或后文给 prev/next，none 只留给前后句都补不上的情况。
+     */
+    @Test
+    fun stanceSemanticVerifyPromptEnforcesSpeakerReferentAndEnumerationRules() = runBlocking {
+        val bookHash = "7".repeat(64)
+        val sentenceText = "The curator listed mint, sage, and fennel in the garden catalog."
+        val pages = listOf(SourcePage("$bookHash:p1:0", 1, sentenceText))
+        Harness(enableSemanticVerify = true).use { h ->
+            val gen = """
+                {"paragraphs":[{"layer":"book","sentences":[
+                  {"text":"馆长在花园目录里列出了薄荷、鼠尾草和茴香。","anchors":["S1"],"quote":"$sentenceText"}
+                ]}],"boundary":null}
+            """.trimIndent()
+            val verify = """{"verdicts":[{"index":1,"verdict":"一致","need":"none"}]}"""
+            h.stub.stream(1, gen, StubTutor.terminal("complete"), StubTutor.DONE)
+            h.stub.completion(verify)
+            val reply = h.reader.explain(
+                device = "d",
+                course = "library",
+                input = json("requestId" to "cc2020c", "kind" to "ask", "question" to "馆长列出了哪几种香草？", "stance" to "knowledge"),
+                quote = sentenceText,
+                pages = pages,
+                scope = VisibleScope.learner(),
+            )
+            assertEquals(2, h.stub.requests)
+            assertEquals(1, reply.getValue("layers").jsonArray.single().jsonObject.getValue("sentences").jsonArray.size)
+            assertEquals(0, reply.getValue("gate").jsonObject.getValue("partialSentences").jsonPrimitive.int)
+
+            val verifyReqJson = Json.parseToJsonElement(h.stub.requestBodies[1]).jsonObject
+            val systemPrompt = verifyReqJson.getValue("messages").jsonArray
+                .first { it.jsonObject.str("role") == "system" }
+                .jsonObject.str("content")
+            assertTrue("说话人或观点的归属" in systemPrompt, "复核提示词必须明确规定说话人或观点的归属判法")
+            assertTrue("代词或「这种」「上述」的指代对象" in systemPrompt, "复核提示词必须明确规定代词或「这种」「上述」指代对象判法")
+            assertTrue("列举的具体项" in systemPrompt, "复核提示词必须明确规定列举的具体项判法")
+            assertTrue("MUST NOT classify it as \"一致\"" in systemPrompt, "三类缺项必须禁止判一致")
+            assertTrue("前后句都补不上" in systemPrompt, "none 必须限定只留给前后句都补不上的情况")
         }
     }
 }

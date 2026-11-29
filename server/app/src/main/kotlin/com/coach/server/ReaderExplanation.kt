@@ -530,9 +530,10 @@ class ReaderExplanation internal constructor(private val actor: LedgerActor, pri
             guards = guards,
             effectiveReadThroughPage = effectiveReadThroughPage,
             strictSinglePageOnly = strictSinglePageOnly,
-            // TON-2016 收口规则：预发缺邻句超过 2 处，复核说要补前句或后句、服务端又补不了引的句子直接丢掉；
+            // TON-2016 / TON-2020 收口规则：复核判「部分」且补不了引（含 need=none）的句子直接丢掉；
             // 整题丢空时落到现有兜底句（applyStanceSemanticVerdicts 里的 noBookNotice）。
             dropUnexpandableNeed = true,
+            dropPartialNone = true,
             onVerifyLog = onStanceVerifyLog,
         )
     }

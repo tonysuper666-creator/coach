@@ -6,6 +6,8 @@ import com.coach.protocol.BookStanceGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.sql.Connection
 import java.util.UUID
 
@@ -1376,22 +1378,20 @@ internal object CollectionQaRetriever {
             val cleanExtra = rawExtra.trim().lowercase()
             if (cleanExtra.length < 2) continue
             val slotTerms = ArrayList<ConceptTerm>()
-            if (' ' in cleanExtra || '-' in cleanExtra) {
+            if (' ' in cleanExtra) {
                 phrases += cleanExtra
                 slotTerms += ConceptTerm(cleanExtra, weight = 0.95, isPhrase = true)
                 if ('-' in cleanExtra) {
-                    slotTerms += ConceptTerm(cleanExtra.replace('-', ' '), weight = 0.95, isPhrase = true)
+                    val dehyphen = cleanExtra.replace('-', ' ')
+                    phrases += dehyphen
+                    slotTerms += ConceptTerm(dehyphen, weight = 0.95, isPhrase = true)
                 }
-                for (part in cleanExtra.split(' ', '-')) {
-                    if (part.length >= 3 && part !in enRetrievalStopwords) {
-                        enTerms += part
-                        slotTerms += ConceptTerm(part, weight = 0.70)
-                        val pStem = stemEn(part)
-                        if (pStem != part && pStem.length >= 3) {
-                            slotTerms += ConceptTerm(pStem, weight = 0.62)
-                        }
-                    }
-                }
+            } else if ('-' in cleanExtra) {
+                phrases += cleanExtra
+                slotTerms += ConceptTerm(cleanExtra, weight = 0.95, isPhrase = true)
+                val dehyphen = cleanExtra.replace('-', ' ')
+                phrases += dehyphen
+                slotTerms += ConceptTerm(dehyphen, weight = 0.95, isPhrase = true)
             } else if (cleanExtra !in enRetrievalStopwords) {
                 enTerms += cleanExtra
                 slotTerms += ConceptTerm(cleanExtra, weight = 0.95)
@@ -2370,7 +2370,6 @@ internal object CollectionQaEngine {
         currentBookId: String? = null,
         overrideStance: BookStance? = null,
         readThroughPageOverrides: Map<String, Int?>? = null,
-        expandCrossLingualQuery: (suspend (question: String, bookTitles: List<String>) -> List<String>)? = null,
         remoteAsk: suspend (JsonObject) -> CourseServerCallResult,
     ): Result<CollectionQaTurn> {
         val cleanQ = question.trim()
@@ -2380,11 +2379,38 @@ internal object CollectionQaEngine {
         if (!currentBookId.isNullOrBlank()) {
             withContext(Dispatchers.IO) { runCatching { library.saveLastQuestion(currentBookId, cleanQ) } }
         }
+        val reqId = UUID.randomUUID().toString().replace("-", "").take(16)
         var bundle = withContext(Dispatchers.IO) {
             CollectionQaRetriever.retrieve(library, collectionId, cleanQ, currentBookId, readThroughPageOverrides)
         }
-        if (bundle.needsCrossLingualExpansion && expandCrossLingualQuery != null) {
-            val expanded = runCatching { expandCrossLingualQuery(cleanQ, bundle.targetBookTitles) }.getOrDefault(emptyList())
+        if (bundle.needsCrossLingualExpansion) {
+            val expandPayload = CollectionQaJson.encodeExpandQueryRequest(
+                requestId = "expand-$reqId",
+                collectionId = bundle.collection.id,
+                question = cleanQ,
+                bookTitles = bundle.targetBookTitles,
+            )
+            val expandRes = remoteAsk(expandPayload)
+            if (expandRes.body == null && expandRes.trouble in setOf(
+                    ExplainTrouble.Unreachable,
+                    ExplainTrouble.Busy,
+                    ExplainTrouble.Unpaired,
+                    ExplainTrouble.Revoked,
+                )
+            ) {
+                return Result.failure(
+                    CollectionQaException(
+                        expandRes.error ?: "这次没讲成。",
+                        expandRes.trouble ?: ExplainTrouble.Other,
+                    ),
+                )
+            }
+            val expanded = with(CollectionQaJson) { expandRes.body?.arr("terms") }
+                .orEmpty()
+                .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
+                .filter { it.length in 2..48 }
+                .distinct()
+                .take(16)
             if (expanded.isNotEmpty()) {
                 bundle = withContext(Dispatchers.IO) {
                     CollectionQaRetriever.retrieve(
@@ -2421,7 +2447,6 @@ internal object CollectionQaEngine {
             }
         }
 
-        val reqId = UUID.randomUUID().toString().replace("-", "").take(16)
         val stanceWire = if (bundle.allStancesDetermined) {
             overrideStance?.wire
                 ?: bundle.bookStances.map { it.defaultStance }.distinct().singleOrNull()?.wire

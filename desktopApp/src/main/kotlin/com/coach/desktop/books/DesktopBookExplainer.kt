@@ -391,26 +391,6 @@ internal open class BookExplainer(private val settings: DesktopConnectionSetting
         return callCourseEndpoint { http -> withReaderRetry({ identity == paired }) { http.askCollection(input) } }
     }
 
-    open suspend fun expandCollectionQuery(
-        collectionId: String,
-        question: String,
-        bookTitles: List<String>,
-    ): List<String> {
-        val payload = buildJsonObject {
-            put("mode", "expand_query")
-            put("requestId", "expand-${UUID.randomUUID().toString().replace("-", "").take(12)}")
-            put("collectionId", collectionId)
-            put("question", question)
-            put("bookTitles", buildJsonArray { bookTitles.take(16).forEach { add(JsonPrimitive(it.take(120))) } })
-        }
-        val res = askCollection(payload)
-        val arr = res.body?.get("terms") as? JsonArray ?: return emptyList()
-        return arr.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
-            .filter { it.length in 2..48 }
-            .distinct()
-            .take(16)
-    }
-
     open suspend fun generateCourseMock(input: JsonObject): CourseServerCallResult =
         callCourseEndpoint { http -> http.generateCourseMock(input) }
 

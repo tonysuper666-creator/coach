@@ -1,8 +1,11 @@
 package com.coach.desktop.books
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assume.assumeTrue
 import java.nio.file.Files
@@ -226,7 +229,23 @@ class CollectionQaRetrievalRankingTest {
                     library = lib,
                     collectionId = CollectionQaVirtualCollections.READ_LIBRARY_ID,
                     question = q,
-                    remoteAsk = { error("Should not call server when nothing retrieved") },
+                    remoteAsk = { payload ->
+                        if ((payload["mode"] as? JsonPrimitive)?.contentOrNull == "expand_query") {
+                            CourseServerCallResult(
+                                body = buildJsonObject {
+                                    put("terms", buildJsonArray {
+                                        add(JsonPrimitive("quantum"))
+                                        add(JsonPrimitive("entanglement"))
+                                        add(JsonPrimitive("blockchain"))
+                                        add(JsonPrimitive("consensus"))
+                                    })
+                                },
+                                error = null,
+                            )
+                        } else {
+                            error("Should not call server when nothing retrieved")
+                        }
+                    },
                 ).getOrThrow()
                 assertTrue(turn.sentences.isEmpty())
                 assertTrue(turn.fallbackMessage?.contains("没有检索到") == true)

@@ -1,8 +1,10 @@
 package com.coach.desktop.books
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -48,35 +50,44 @@ class Ton2014OddFormatsCollectionQaTest {
             )
             assertTrue(enBundle.blocks.any { it.bookId == bookB.id && "Echocardiography" in it.text })
 
-            // 2. Niche Chinese query outside static lexicon triggers expandCrossLingualQuery and reaches remoteAsk
+            // 2. Niche Chinese query outside static lexicon reuses remoteAsk for expand_query then ask
             var expandCalls = 0
             var remoteCalls = 0
             val zhTurn = CollectionQaEngine.ask(
                 library = lib,
                 collectionId = CollectionQaVirtualCollections.READ_LIBRARY_ID,
                 question = "超声心动图测量的心室射血分数结果是什么？",
-                expandCrossLingualQuery = { _, _ ->
-                    expandCalls++
-                    listOf("echocardiography", "ventricular ejection fraction")
-                },
                 remoteAsk = { payload ->
-                    remoteCalls++
-                    val blocks = payload["blocks"]!!.jsonArray.map { it.jsonObject }
-                    val target = blocks.first { it["bookId"]!!.jsonPrimitive.content == bookB.id }
-                    CourseServerCallResult(
-                        body = buildJsonObject {
-                            put("sentences", buildJsonArray {
-                                add(buildJsonObject {
-                                    put("claim", "论文使用超声心动图测量了患者的心室射血分数。")
-                                    put("blockId", target["blockId"]!!.jsonPrimitive.content)
-                                    put("quoteAnchor", "Echocardiography measured ventricular ejection fraction across patients.")
+                    if ((payload["mode"] as? JsonPrimitive)?.contentOrNull == "expand_query") {
+                        expandCalls++
+                        CourseServerCallResult(
+                            body = buildJsonObject {
+                                put("terms", buildJsonArray {
+                                    add(JsonPrimitive("echocardiography"))
+                                    add(JsonPrimitive("ventricular ejection fraction"))
                                 })
-                            })
-                            put("hasMaterialConflict", false)
-                            put("conflictSummaryZh", "")
-                        },
-                        error = null,
-                    )
+                            },
+                            error = null,
+                        )
+                    } else {
+                        remoteCalls++
+                        val blocks = payload["blocks"]!!.jsonArray.map { it.jsonObject }
+                        val target = blocks.first { it["bookId"]!!.jsonPrimitive.content == bookB.id }
+                        CourseServerCallResult(
+                            body = buildJsonObject {
+                                put("sentences", buildJsonArray {
+                                    add(buildJsonObject {
+                                        put("claim", "论文使用超声心动图测量了患者的心室射血分数。")
+                                        put("blockId", target["blockId"]!!.jsonPrimitive.content)
+                                        put("quoteAnchor", "Echocardiography measured ventricular ejection fraction across patients.")
+                                    })
+                                })
+                                put("hasMaterialConflict", false)
+                                put("conflictSummaryZh", "")
+                            },
+                            error = null,
+                        )
+                    }
                 },
             ).getOrThrow()
             assertEquals(1, expandCalls)
@@ -85,13 +96,26 @@ class Ton2014OddFormatsCollectionQaTest {
             assertEquals(bookB.id, zhTurn.sentences.first().citation.bookId)
             assertEquals(2, zhTurn.sentences.first().citation.page)
 
-            // 3. Out-of-book Chinese query still refuses without calling remoteAsk after expansion matches 0 pages
+            // 3. Out-of-book Chinese query still refuses without calling QA blocks after expansion matches 0 pages
             val outTurn = CollectionQaEngine.ask(
                 library = lib,
                 collectionId = CollectionQaVirtualCollections.READ_LIBRARY_ID,
                 question = "超导量子比特的退相干时间是多少？",
-                expandCrossLingualQuery = { _, _ -> listOf("superconducting qubit", "decoherence time") },
-                remoteAsk = { error("Out-of-book query must not call remoteAsk when nothing matches") },
+                remoteAsk = { payload ->
+                    if ((payload["mode"] as? JsonPrimitive)?.contentOrNull == "expand_query") {
+                        CourseServerCallResult(
+                            body = buildJsonObject {
+                                put("terms", buildJsonArray {
+                                    add(JsonPrimitive("superconducting qubit"))
+                                    add(JsonPrimitive("decoherence time"))
+                                })
+                            },
+                            error = null,
+                        )
+                    } else {
+                        error("Out-of-book query must not call QA model when nothing matches")
+                    }
+                },
             ).getOrThrow()
             assertTrue(outTurn.sentences.isEmpty())
             assertTrue(outTurn.fallbackMessage?.contains("没有检索到") == true)
@@ -217,14 +241,85 @@ class Ton2014OddFormatsCollectionQaTest {
                 val outZh = CollectionQaEngine.ask(
                     library = lib,
                     collectionId = CollectionQaVirtualCollections.READ_LIBRARY_ID,
-                    question = "量子纠缠与区块链共识机制在这本书第几章讨论？",
+                    question = "超导量子比特与拓扑纠缠的容错阈值在这本书第几章讨论？",
                     currentBookId = book.id,
-                    remoteAsk = { error("Out-of-book query should not invoke model when retrieval is empty") },
+                    remoteAsk = { payload ->
+                        if ((payload["mode"] as? JsonPrimitive)?.contentOrNull == "expand_query") {
+                            CourseServerCallResult(
+                                body = buildJsonObject {
+                                    put("terms", buildJsonArray {
+                                        add(JsonPrimitive("superconducting qubit"))
+                                        add(JsonPrimitive("topological entanglement"))
+                                        add(JsonPrimitive("fault-tolerant threshold"))
+                                    })
+                                },
+                                error = null,
+                            )
+                        } else {
+                            error("Out-of-book query should not invoke model when retrieval is empty")
+                        }
+                    },
                 ).getOrThrow()
                 assertTrue(outZh.sentences.isEmpty())
                 assertFalse(outZh.hasMaterialConflict)
                 assertTrue(outZh.fallbackMessage?.contains("没有检索到") == true)
             }
+
+            // Verify endnotes-epub-meditations-long translator question expands via remoteAsk and cites real page
+            val endnotesBook = books.getValue("endnotes")
+            val endnotesModes = mutableListOf<String>()
+            val translatorTurn = CollectionQaEngine.ask(
+                library = lib,
+                collectionId = CollectionQaVirtualCollections.READ_LIBRARY_ID,
+                question = "这本书的英译者是谁？",
+                currentBookId = endnotesBook.id,
+                remoteAsk = { payload ->
+                    if ((payload["mode"] as? JsonPrimitive)?.contentOrNull == "expand_query") {
+                        endnotesModes += "expand_query"
+                        CourseServerCallResult(
+                            body = buildJsonObject {
+                                put("terms", buildJsonArray {
+                                    add(JsonPrimitive("translated"))
+                                    add(JsonPrimitive("translator"))
+                                    add(JsonPrimitive("george long"))
+                                })
+                            },
+                            error = null,
+                        )
+                    } else {
+                        endnotesModes += "ask"
+                        val blocks = payload["blocks"]!!.jsonArray.map { it.jsonObject }
+                        val target = blocks.first { "George Long" in it["text"]!!.jsonPrimitive.content }
+                        val anchor = target["text"]!!.jsonPrimitive.content
+                            .lineSequence()
+                            .map { SentenceCitationGate.normalizeText(it) }
+                            .first { "George Long" in it }
+                            .split(' ')
+                            .take(7)
+                            .joinToString(" ")
+                        CourseServerCallResult(
+                            body = buildJsonObject {
+                                put("sentences", buildJsonArray {
+                                    add(buildJsonObject {
+                                        put("claim", "本书由 George Long 英译。")
+                                        put("blockId", target["blockId"]!!.jsonPrimitive.content)
+                                        put("quoteAnchor", anchor)
+                                    })
+                                })
+                                put("hasMaterialConflict", false)
+                                put("conflictSummaryZh", "")
+                            },
+                            error = null,
+                        )
+                    }
+                },
+            ).getOrThrow()
+            assertEquals(listOf("expand_query", "ask"), endnotesModes)
+            assertEquals(1, translatorTurn.sentences.size)
+            val trCite = translatorTurn.sentences.first().citation
+            assertEquals(endnotesBook.id, trCite.bookId)
+            assertNotNull(endnotesBook.page(trCite.page))
+            Unit
         } finally {
             root.toFile().deleteRecursively()
         }

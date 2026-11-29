@@ -2,6 +2,7 @@ package com.coach.ai
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -709,4 +710,4 @@ class BridgeClient(
 }
 
 internal fun JsonObject.stringOrNull(key: String): String? =
-    (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.content != "null" }?.content
+    (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull

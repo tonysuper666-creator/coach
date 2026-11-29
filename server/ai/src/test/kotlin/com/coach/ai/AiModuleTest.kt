@@ -229,6 +229,48 @@ class BridgeClientTest {
             assertEquals("served_by_mismatch:fallback", friendCrossVendorFallback.reason)
         }
     }
+
+    @Test
+    fun streamAndCompletionPreserveLiteralNullTokenWhileIgnoringJsonNull() {
+        StubBridge().use { bridge ->
+            // OpenAI BPE 经常把 `"boundary":null}` 中的 `null` 拆成单独一条 delta="null"；stringOrNull 不能把它当成 JSON null 吞掉
+            bridge.enqueueSse(
+                StubBridge.frame("""{\"paragraphs\":[],\"boundary\":"""),
+                StubBridge.frame("null"),
+                StubBridge.frame("}"),
+                StubBridge.terminal("complete"),
+                StubBridge.DONE,
+            )
+            val streamed = StringBuilder()
+            val sink = object : BridgeStreamSink {
+                override val supportsReset: Boolean = true
+                override fun onDelta(text: String, atMs: Long) {
+                    streamed.append(text)
+                }
+            }
+            val streamChatRes = client(bridge).streamChat(request(stream = true, model = BridgeClient.CODEX), sink)
+            assertIs<BridgeResult.Success>(streamChatRes)
+            assertEquals("""{"paragraphs":[],"boundary":null}""", streamChatRes.text)
+            assertEquals("""{"paragraphs":[],"boundary":null}""", streamed.toString())
+            assertNull(streamChatRes.terminal.reason)
+
+            bridge.enqueueSse(
+                StubBridge.frame("""{\"boundary\":"""),
+                StubBridge.frame("null"),
+                StubBridge.frame("}"),
+                StubBridge.terminal("complete"),
+                StubBridge.DONE,
+            )
+            val chatStreamRes = client(bridge).chat(request(stream = true, model = BridgeClient.CODEX))
+            assertIs<BridgeResult.Success>(chatStreamRes)
+            assertEquals("""{"boundary":null}""", chatStreamRes.text)
+
+            bridge.enqueue(200, StubBridge.completion("null"))
+            val nonStreamRes = client(bridge).chat(request(stream = false))
+            assertIs<BridgeResult.Success>(nonStreamRes)
+            assertEquals("null", nonStreamRes.text)
+        }
+    }
 }
 
 class TaskContractTest {

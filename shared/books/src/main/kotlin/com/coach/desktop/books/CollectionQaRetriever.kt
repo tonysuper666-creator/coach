@@ -6,6 +6,8 @@ import com.coach.protocol.BookStanceGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.sql.Connection
 import java.util.UUID
 
@@ -59,6 +61,8 @@ internal object CollectionQaRetriever {
         val allStancesDetermined: Boolean = false,
         val bookStances: List<CollectionBookStancePayload> = emptyList(),
         val missingRecordNotices: List<String> = emptyList(),
+        val needsCrossLingualExpansion: Boolean = false,
+        val targetBookTitles: List<String> = emptyList(),
     )
 
     private data class ConceptTerm(
@@ -371,6 +375,86 @@ internal object CollectionQaRetriever {
         "最难" to listOf("most trouble", "trouble", "difficult", "hardest", "order"),
         "难做到" to listOf("trouble", "order", "difficult", "fault"),
         "little book" to listOf("little book"),
+        // Academic papers, survey research, clinical/digital health, biomechanics & Stoic classics
+        "疫苗" to listOf("vaccine", "vaccines", "vaccination", "immunization"),
+        "新冠" to listOf("covid-19", "covid", "coronavirus", "sars-cov-2"),
+        "孟加拉" to listOf("bangladesh", "bangladeshi", "dhaka"),
+        "接受度" to listOf("acceptance", "accept", "willingness", "uptake"),
+        "犹豫" to listOf("hesitancy", "hesitant", "refusal", "reluctance"),
+        "感知风险" to listOf("perceived risk", "risk perception", "susceptibility", "severity"),
+        "态度" to listOf("attitude", "attitudes"),
+        "信念" to listOf("belief", "beliefs"),
+        "决定因素" to listOf("determinant", "determinants", "predictor", "predictors"),
+        "影响因素" to listOf("determinants", "factors", "associated", "predictors"),
+        "受访者" to listOf("respondent", "respondents", "participant", "participants"),
+        "参与者" to listOf("participant", "participants", "respondents", "subjects"),
+        "问卷" to listOf("questionnaire", "survey"),
+        "横断面" to listOf("cross-sectional", "survey"),
+        "逻辑回归" to listOf("logistic regression", "multivariable", "odds ratio"),
+        "回归" to listOf("regression", "logistic", "multivariable"),
+        "置信区间" to listOf("confidence interval"),
+        "样本" to listOf("sample", "samples", "sampling"),
+        "局限性" to listOf("limitation", "limitations"),
+        "斯里兰卡" to listOf("sri lanka"),
+        "数字医疗" to listOf("digital health", "digital medicines", "digital"),
+        "药房" to listOf("pharmacy", "pharmacies", "pharmacist"),
+        "处方" to listOf("prescription", "prescriptions", "prescribing"),
+        "药品" to listOf("medicine", "medicines", "medication", "drug", "drugs"),
+        "搜索行为" to listOf("search behaviour", "search behavior", "queries", "query"),
+        "查询" to listOf("query", "queries", "search", "searches"),
+        "系统性能" to listOf("system performance", "performance", "latency", "response time", "availability"),
+        "响应时间" to listOf("response time", "latency", "milliseconds"),
+        "上肢" to listOf("upper-limb", "upper limb", "arm"),
+        "肩关节" to listOf("glenohumeral", "shoulder", "joint"),
+        "关节" to listOf("joint", "joints", "glenohumeral", "articulation"),
+        "力矩" to listOf("torque", "wrench", "moment", "torques"),
+        "可行集" to listOf("feasible set", "wrench feasible", "feasible"),
+        "肌肉" to listOf("muscle", "muscles", "muscular"),
+        "线性规划" to listOf("linear programming", "optimization", "simplex"),
+        "仿真" to listOf("simulation", "simulations", "simulate", "simulated"),
+        "约束" to listOf("constraint", "constraints", "cone", "bounded"),
+        "沉思录" to listOf("meditations"),
+        "马可" to listOf("marcus", "aurelius"),
+        "奥勒留" to listOf("aurelius", "marcus"),
+        "理性" to listOf("reason", "rational", "ruling", "mind", "understanding"),
+        "自然" to listOf("nature", "natural"),
+        "宇宙" to listOf("universe", "world", "cosmos", "whole"),
+        "秩序" to listOf("order", "providence", "harmony"),
+        "死亡" to listOf("death", "die", "mortality", "dissolution"),
+        "愤怒" to listOf("anger", "angry", "wrath"),
+        "冒犯" to listOf("offend", "wrong", "injury", "injustice"),
+        "宽恕" to listOf("forgive", "pardon", "kindness"),
+        "忍耐" to listOf("endure", "bear", "patience"),
+        "义务" to listOf("duty", "duties"),
+        "责任" to listOf("duty", "duties", "responsibility"),
+        "共同体" to listOf("community", "commonwealth", "fellow", "social"),
+        "公共利益" to listOf("common good", "public good", "general good"),
+        "统治中心" to listOf("ruling", "governing", "mind", "reason", "hegemonikon"),
+        "心灵" to listOf("mind", "soul", "spirit", "ruling"),
+        "名声" to listOf("fame", "reputation", "praise", "glory"),
+        "虚荣" to listOf("vainglory", "vanity", "pride"),
+        "欲望" to listOf("desire", "desires", "appetite"),
+        "痛苦" to listOf("pain", "grief", "suffering"),
+        "平静" to listOf("tranquillity", "calm", "serenity", "equanimity"),
+        "祖父" to listOf("grandfather", "verus"),
+        "父亲" to listOf("father", "antoninus"),
+        "母亲" to listOf("mother"),
+        "老师" to listOf("teacher", "teachers", "tutor", "master", "rusticus", "fronto"),
+        "亲人" to listOf("brother", "father", "mother", "grandfather", "kindred"),
+        "天意" to listOf("providence", "gods", "divine"),
+        "神明" to listOf("gods", "divine", "deity"),
+        "标准差" to listOf("standard deviation", "deviation"),
+        "方差" to listOf("variance"),
+        "正态分布" to listOf("normal distribution", "bell curve"),
+        "动能" to listOf("kinetic energy", "kinetic"),
+        "动量" to listOf("momentum", "impulse"),
+        "做功" to listOf("work", "joule", "force", "displacement"),
+        "细胞" to listOf("cell", "cells", "cellular"),
+        "进化" to listOf("evolution", "natural selection"),
+        "基因" to listOf("gene", "genes", "genetic", "dna"),
+        "认知" to listOf("cognitive", "cognition"),
+        "记忆" to listOf("memory", "recall", "encoding"),
+        "社会化" to listOf("socialization", "socialisation"),
     )
 
     private val irregularStems = mapOf(
@@ -486,8 +570,9 @@ internal object CollectionQaRetriever {
         question: String,
         currentBookId: String? = null,
         readThroughPageOverrides: Map<String, Int?>? = null,
+        extraEnglishTerms: List<String> = emptyList(),
     ): RetrievalBundle = library.withCourseDatabase { db ->
-        retrieveWithConnection(db, library, collectionId, question, currentBookId, readThroughPageOverrides)
+        retrieveWithConnection(db, library, collectionId, question, currentBookId, readThroughPageOverrides, extraEnglishTerms)
     }
 
     internal fun retrieveWithConnection(
@@ -497,6 +582,7 @@ internal object CollectionQaRetriever {
         question: String,
         currentBookId: String? = null,
         readThroughPageOverrides: Map<String, Int?>? = null,
+        extraEnglishTerms: List<String> = emptyList(),
     ): RetrievalBundle {
         val isVirtualReadLibrary = collectionId == CollectionQaVirtualCollections.READ_LIBRARY_ID
         val collectionRow = if (isVirtualReadLibrary) {
@@ -755,7 +841,7 @@ internal object CollectionQaRetriever {
             }
         }
 
-        val queryProfile = buildQueryProfile(db, collectionId, question, materials)
+        val queryProfile = buildQueryProfile(db, collectionId, question, materials, extraEnglishTerms)
         val offlineCandidates = loadOfflineDiscrepancies(
             db = db,
             collectionId = collectionId,
@@ -970,6 +1056,12 @@ internal object CollectionQaRetriever {
             }
         }
 
+        val needsExpansion = chosenList.isEmpty() &&
+            !allStancesDetermined &&
+            extraEnglishTerms.isEmpty() &&
+            queryProfile.chineseTerms.isNotEmpty() &&
+            hasNonChineseAllowedMaterial(db, materials, allowedPagesByBook, collectionRow.kind)
+
         return RetrievalBundle(
             collection = collectionRow,
             blocks = chosenList,
@@ -982,6 +1074,8 @@ internal object CollectionQaRetriever {
             allStancesDetermined = allStancesDetermined,
             bookStances = bookStancesList,
             missingRecordNotices = missingRecordNotices,
+            needsCrossLingualExpansion = needsExpansion,
+            targetBookTitles = if (needsExpansion) materials.map { it.title }.distinct().take(16) else emptyList(),
         )
     }
 
@@ -1065,6 +1159,7 @@ internal object CollectionQaRetriever {
             "origin of species" to listOf("物种起源", "达尔文"),
             "sherlock holmes" to listOf("福尔摩斯"),
             "kybalion" to listOf("卡巴莱恩"),
+            "meditations" to listOf("沉思录", "马可奥勒留", "奥勒留"),
         )
         val named = materials.filterTo(linkedSetOf()) { mat ->
             val title = foldTraditionalChinese(mat.title.lowercase())
@@ -1122,6 +1217,7 @@ internal object CollectionQaRetriever {
         collectionId: String,
         question: String,
         materials: List<CollectionMaterialMeta> = emptyList(),
+        extraEnglishTerms: List<String> = emptyList(),
     ): QueryProfile {
         val enTerms = LinkedHashSet<String>()
         val phrases = LinkedHashSet<String>()
@@ -1252,7 +1348,7 @@ internal object CollectionQaRetriever {
                     }
                 }
             }
-            val isTitleOnly = zh in setOf("君主论", "利维坦", "理想国", "论自由")
+            val isTitleOnly = zh in setOf("君主论", "利维坦", "理想国", "论自由", "沉思录")
             if (!isTitleOnly && coveredSlotKeys.add("zh-bi:$zh")) {
                 addSlot("zh-bi:$zh", slotTerms, importance = 1.0)
             }
@@ -1290,6 +1386,44 @@ internal object CollectionQaRetriever {
                 ),
                 importance = 0.65,
             )
+        }
+
+        // 2b. Optional server-expanded English search terms for cross-lingual queries
+        for (rawExtra in extraEnglishTerms) {
+            val cleanExtra = rawExtra.trim().lowercase()
+            if (cleanExtra.length < 2) continue
+            val slotTerms = ArrayList<ConceptTerm>()
+            if (' ' in cleanExtra) {
+                phrases += cleanExtra
+                slotTerms += ConceptTerm(cleanExtra, weight = 0.95, isPhrase = true)
+                if ('-' in cleanExtra) {
+                    val dehyphen = cleanExtra.replace('-', ' ')
+                    phrases += dehyphen
+                    slotTerms += ConceptTerm(dehyphen, weight = 0.95, isPhrase = true)
+                }
+            } else if ('-' in cleanExtra) {
+                phrases += cleanExtra
+                slotTerms += ConceptTerm(cleanExtra, weight = 0.95, isPhrase = true)
+                val dehyphen = cleanExtra.replace('-', ' ')
+                phrases += dehyphen
+                slotTerms += ConceptTerm(dehyphen, weight = 0.95, isPhrase = true)
+            } else if (cleanExtra !in enRetrievalStopwords) {
+                enTerms += cleanExtra
+                slotTerms += ConceptTerm(cleanExtra, weight = 0.95)
+                val stem = stemEn(cleanExtra)
+                if (stem != cleanExtra && stem.length >= 3) {
+                    slotTerms += ConceptTerm(stem, weight = 0.85)
+                }
+                val synonyms = enSynonymLookup[cleanExtra].orEmpty() + enSynonymLookup[stem].orEmpty()
+                for (syn in synonyms) {
+                    if (syn != cleanExtra && syn != stem) {
+                        slotTerms += ConceptTerm(syn, weight = 0.70, isPhrase = (' ' in syn || '-' in syn))
+                    }
+                }
+            }
+            if (slotTerms.isNotEmpty() && coveredSlotKeys.add("ext:$cleanExtra")) {
+                addSlot("ext:$cleanExtra", slotTerms, importance = 0.95)
+            }
         }
 
         // 3. Chinese sequences: split on particles/question words first, then keep meaningful whole + n-grams
@@ -2161,7 +2295,48 @@ internal object CollectionQaRetriever {
                 }
             }
         }
+        if (BookSchemaMigration.tableExists(db, "books")) {
+            db.createStatement().use { sql ->
+                sql.executeQuery("SELECT id FROM books WHERE reading_page > 1").use { rows ->
+                    while (rows.next()) {
+                        rows.getString(1)?.takeIf { it.isNotBlank() }?.let { active += it }
+                    }
+                }
+            }
+        }
         return active
+    }
+
+    private fun hasNonChineseAllowedMaterial(
+        db: Connection,
+        materials: List<CollectionMaterialMeta>,
+        allowedPagesByBook: Map<String, Set<Int>>,
+        collectionKind: CollectionKind,
+    ): Boolean {
+        for (mat in materials) {
+            val allowed = if (collectionKind == CollectionKind.BOOKLIST) allowedPagesByBook[mat.bookId].orEmpty() else null
+            if (allowed != null && allowed.isEmpty()) continue
+            val samplePages = if (allowed != null) allowed.sorted().take(3) else null
+            val sqlText = if (samplePages != null) {
+                "SELECT substr(text, 1, 800) FROM pages WHERE book=? AND page IN (${samplePages.joinToString(",") { "?" }})"
+            } else {
+                "SELECT substr(text, 1, 800) FROM pages WHERE book=? ORDER BY page LIMIT 3"
+            }
+            val sample = db.prepareStatement(sqlText).use { sql ->
+                sql.setString(1, mat.bookId)
+                samplePages?.forEachIndexed { idx, p -> sql.setInt(idx + 2, p) }
+                sql.executeQuery().use { rows ->
+                    buildString {
+                        while (rows.next()) append(rows.getString(1).orEmpty()).append('\n')
+                    }
+                }
+            }
+            if (sample.isBlank()) continue
+            val latinCount = sample.count { it in 'a'..'z' || it in 'A'..'Z' }
+            val zhCount = sample.count { it in '\u4E00'..'\u9FFF' }
+            if (latinCount >= 40 && latinCount > zhCount * 3) return true
+        }
+        return false
     }
 
     private fun loadSavedReadingPage(db: Connection, bookId: String): Int? =
@@ -2265,8 +2440,46 @@ internal object CollectionQaEngine {
         if (!currentBookId.isNullOrBlank()) {
             withContext(Dispatchers.IO) { runCatching { library.saveLastQuestion(currentBookId, cleanQ) } }
         }
-        val bundle = withContext(Dispatchers.IO) {
+        val reqId = UUID.randomUUID().toString().replace("-", "").take(16)
+        var bundle = withContext(Dispatchers.IO) {
             CollectionQaRetriever.retrieve(library, collectionId, cleanQ, currentBookId, readThroughPageOverrides)
+        }
+        if (bundle.needsCrossLingualExpansion) {
+            val expandPayload = CollectionQaJson.encodeExpandQueryRequest(
+                requestId = "expand-$reqId",
+                collectionId = bundle.collection.id,
+                question = cleanQ,
+                bookTitles = bundle.targetBookTitles,
+            )
+            val expandRes = remoteAsk(expandPayload)
+            if (expandRes.body == null && expandRes.trouble in setOf(
+                    ExplainTrouble.Unreachable,
+                    ExplainTrouble.Busy,
+                    ExplainTrouble.Unpaired,
+                    ExplainTrouble.Revoked,
+                )
+            ) {
+                return Result.failure(
+                    CollectionQaException(
+                        expandRes.error ?: "这次没讲成。",
+                        expandRes.trouble ?: ExplainTrouble.Other,
+                    ),
+                )
+            }
+            val expanded = with(CollectionQaJson) { expandRes.body?.arr("terms") }
+                .orEmpty()
+                .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
+                .filter { it.length in 2..48 }
+                .distinct()
+                .take(16)
+            if (expanded.isNotEmpty()) {
+                bundle = withContext(Dispatchers.IO) {
+                    CollectionQaRetriever.retrieve(
+                        library, collectionId, cleanQ, currentBookId, readThroughPageOverrides,
+                        extraEnglishTerms = expanded,
+                    )
+                }
+            }
         }
         if (!bundle.allStancesDetermined) {
             bundle.blockedBooklistEmptyMessage?.let { msg ->
@@ -2295,7 +2508,6 @@ internal object CollectionQaEngine {
             }
         }
 
-        val reqId = UUID.randomUUID().toString().replace("-", "").take(16)
         val stanceWire = if (bundle.allStancesDetermined) {
             overrideStance?.wire
                 ?: bundle.bookStances.map { it.defaultStance }.distinct().singleOrNull()?.wire

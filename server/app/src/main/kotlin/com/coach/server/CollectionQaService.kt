@@ -476,6 +476,16 @@ class CollectionQaService(
             Output ONE JSON object only:
             {"insufficientEvidence": false, "sentences": [{"claim": "...。", "blockId": "B1", "quoteAnchor": "exact words from B1"}], "hasMaterialConflict": false, "conflictSummaryZh": "", "matchedDiscrepancyIds": []}
         """.trimIndent()
+        private val EXPAND_QUERY_SYSTEM = """
+            You translate Chinese study questions into English search keywords for searching English textbooks and academic papers.
+            Given a question and optional book titles, output 4 to 12 distinct English search terms or short 2-word phrases (nouns, technical terms, domain verbs, and common synonyms) likely to appear verbatim in English passages answering the question.
+            Rules:
+            - Keep proper nouns, acronyms, and numbers.
+            - Do NOT output generic stopwords or meta-words like "paper", "study", "book", "author", "explain", "what", "how", "why", "main", "content".
+            - Do NOT copy book titles or author names unless the question specifically asks about them.
+            - If the question asks about an unrelated topic (e.g. blockchain, quantum entanglement) or gibberish, translate its literal concepts faithfully so local search can verify absence accurately.
+            Output ONE JSON object only: {"terms": ["term1", "term2"]}
+        """.trimIndent()
     }
 
     suspend fun ask(
@@ -486,6 +496,9 @@ class CollectionQaService(
         val rawStance = input["stance"]
         if (rawStance != null && rawStance !is kotlinx.serialization.json.JsonNull) {
             return CollectionQaStanceEngine.ask(transport, ledger, input, friend, device)
+        }
+        if (input.str("mode").trim() == "expand_query") {
+            return expandQuery(input, friend = friend, device = device)
         }
         val collectionId = input.str("collectionId").trim().also {
             require(it.length in 1..120) { "合集编号无效。" }
@@ -684,6 +697,69 @@ class CollectionQaService(
                 put("rawSentenceCount", rawSentences.size)
                 put("verifiedSentenceCount", verifiedSentences.size)
             })
+        }
+    }
+
+    private suspend fun expandQuery(
+        input: JsonObject,
+        friend: String?,
+        device: String?,
+    ): JsonObject {
+        val collectionId = input.str("collectionId").trim().ifBlank { "library" }.take(120)
+        val question = input.str("question").trim().also {
+            require(it.length in 1..600) { "问题长度需要在 1 到 600 字之间。" }
+        }
+        if (LEAKAGE_REGEX.containsMatchIn(question)) {
+            throw MockError(HttpStatusCode.BadRequest, "问题内容包含受限词，请改用课程概念提问。")
+        }
+        val titles = (input["bookTitles"] as? JsonArray).orEmpty()
+            .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.take(120) }
+            .filter { it.isNotEmpty() }
+            .take(16)
+        val userPrompt = buildString {
+            if (titles.isNotEmpty()) {
+                append("Available English Book Titles:\n")
+                titles.forEach { append("- ").append(it).append('\n') }
+                append('\n')
+            }
+            append("Chinese Question: ").append(question)
+        }
+        val reply = transport.ask(
+            systemPrompt = EXPAND_QUERY_SYSTEM,
+            userPrompt = userPrompt,
+            friend = friend,
+            device = device,
+            maxTokens = 256,
+        )
+        val parsed = extractJsonObject(reply.text)?.let { rawJson ->
+            runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull()
+        }
+        val terms = (parsed?.get("terms") as? JsonArray).orEmpty()
+            .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
+            .filter { it.length in 2..48 && it.any { ch -> ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' } }
+            .distinct()
+            .take(16)
+        if (friend == null) ledger?.let { bookLedger ->
+            runCatching {
+                bookLedger.record(
+                    TokenLedgerEntry(
+                        bookId = "collection:${collectionId.take(64)}",
+                        chapterId = "BOOKLIST",
+                        sectionId = "expand_query",
+                        task = "COLLECTION_QA_EXPAND",
+                        routeChannel = CompanionRouteChannel.HAIKU_REALTIME,
+                        model = reply.servedBy,
+                        inputTokens = reply.inputTokens,
+                        outputTokens = reply.outputTokens,
+                        ttftMs = reply.ttftMs,
+                        elapsedMs = reply.elapsedMs,
+                        status = reply.status,
+                    ),
+                )
+            }
+        }
+        return buildJsonObject {
+            put("terms", buildJsonArray { terms.forEach { add(JsonPrimitive(it)) } })
         }
     }
 

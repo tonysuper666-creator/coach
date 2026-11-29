@@ -204,6 +204,19 @@ internal object CollectionQaJson {
         }
     }
 
+    fun encodeExpandQueryRequest(
+        requestId: String,
+        collectionId: String,
+        question: String,
+        bookTitles: List<String>,
+    ): JsonObject = buildJsonObject {
+        put("mode", "expand_query")
+        put("requestId", requestId)
+        put("collectionId", collectionId)
+        put("question", question)
+        put("bookTitles", buildJsonArray { bookTitles.take(16).forEach { add(JsonPrimitive(it.take(120))) } })
+    }
+
     internal fun JsonObject.str(key: String): String =
         (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
 

@@ -4,14 +4,20 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import com.coach.ui.CoachTheme
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.nio.file.Files
 import java.sql.DriverManager
@@ -195,5 +201,88 @@ class MyLibraryScreenTest {
         assertEquals(page, jump.text)
         assertEquals(0, jump.start)
         assertEquals(page.length, jump.end)
+    }
+
+    @Test fun libraryQaAllBooksReusesOnAskCollectionForCrossLingualExpansionAndVerifiableCitation() = runSkikoComposeUiTest {
+        val root = Files.createTempDirectory("library-qa-crosslingual-")
+        try {
+            val library = TextbookLibrary(root.resolve("library"))
+            val book = library.importBook(
+                root.resolve("Meditations-Long.md").also {
+                    Files.writeString(
+                        it,
+                        """
+                        # Book I
+                        Each morning I remind myself to stay patient with the people I will meet today.
+                        ${"\u000c"}
+                        # Colophon
+                        Meditations by Marcus Aurelius. Translated into English by George Long.
+                        """.trimIndent(),
+                    )
+                },
+            )
+            library.save(book.copy(readingPage = book.pages.size))
+            val modesSeen = mutableListOf<String>()
+            var opened = ""
+            setContent {
+                CoachTheme(false) {
+                    MyLibraryScreen(
+                        library = library,
+                        onBack = {},
+                        onOpenBook = { opened = it },
+                        onAskCollection = { payload ->
+                            val mode = (payload["mode"] as? JsonPrimitive)?.contentOrNull
+                            if (mode == "expand_query") {
+                                modesSeen += "expand_query"
+                                CourseServerCallResult(
+                                    body = buildJsonObject {
+                                        put("terms", buildJsonArray {
+                                            add(JsonPrimitive("translated"))
+                                            add(JsonPrimitive("translator"))
+                                            add(JsonPrimitive("english"))
+                                        })
+                                    },
+                                    error = null,
+                                )
+                            } else {
+                                modesSeen += "ask"
+                                val blocks = payload["blocks"]!!.jsonArray.map { it.jsonObject }
+                                val target = blocks.first { it["bookId"]!!.jsonPrimitive.content == book.id && it["page"]!!.jsonPrimitive.content.toInt() == 2 }
+                                CourseServerCallResult(
+                                    body = buildJsonObject {
+                                        put("sentences", buildJsonArray {
+                                            add(buildJsonObject {
+                                                put("claim", "本书的英文译者是 George Long。")
+                                                put("blockId", target["blockId"]!!.jsonPrimitive.content)
+                                                put("quoteAnchor", "Translated into English by George Long.")
+                                            })
+                                        })
+                                        put("hasMaterialConflict", false)
+                                        put("conflictSummaryZh", "")
+                                    },
+                                    error = null,
+                                )
+                            }
+                        },
+                    )
+                }
+            }
+            onNodeWithTag("library-qa-input").performTextInput("这本书的英译者是谁？")
+            onNodeWithTag("library-qa-send").performClick()
+            waitUntil(timeoutMillis = 10_000) {
+                runCatching { onNodeWithTag("library-qa-citation-0-0").assertExists() }.isSuccess
+            }
+            assertEquals(listOf("expand_query", "ask"), modesSeen)
+            onNodeWithText("George Long", substring = true).assertExists()
+            onNodeWithTag("library-qa-citation-0-0").assertTextContains("p.2", substring = true)
+            onNodeWithTag("library-qa-citation-0-0").performClick()
+            assertEquals(book.id, opened)
+            val jump = library.peekQuoteJump(book.id)
+            assertNotNull(jump)
+            assertEquals(2, jump.page)
+            assertTrue("George Long" in jump.text)
+        } finally {
+            root.toFile().deleteRecursively()
+        }
     }
 }

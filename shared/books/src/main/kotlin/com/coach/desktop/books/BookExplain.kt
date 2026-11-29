@@ -244,6 +244,22 @@ internal object ExplainWire {
         stanceRequest.bookPages?.let { put("bookPages", it) }
     }
 
+    const val GUIDE_NO_BODY = "这一节只有链接、经费这类说明，没有正文可讲。可以翻到下一节，或选一段来问。"
+
+    /**
+     * TON-2015: the one set of blocks a section guide uses for its length check, its request and its local
+     * source receipt. Headings and stand-alone header, DOI and funding lines are left out here, at the entry.
+     */
+    fun sectionGuideBody(context: ExplainSectionContext): List<SourceBlock> =
+        context.sectionBlocks.filterNot { it.heading || isHeaderLikeBlock(it) }
+
+    /** Why [body] cannot go out as a section guide, or null when it can. */
+    fun sectionGuideRefusal(body: List<SourceBlock>): SectionGuideResult.Refused? = when {
+        body.isEmpty() -> SectionGuideResult.Refused(GUIDE_NO_BODY)
+        !BookLessonWire.fits(body) -> SectionGuideResult.Refused(BookLessonWire.TOO_LONG)
+        else -> null
+    }
+
     fun sectionGuideRequest(
         requestId: String,
         blocks: List<SourceBlock>,
@@ -1085,4 +1101,22 @@ internal fun V7Field(value: String, onValueChange: (String) -> Unit, label: Stri
             },
         )
     }
+}
+
+// A link token is ASCII only, so a full-width bracket or the Chinese text after it never becomes part of the link.
+private const val LINK = """(?:https?://[\x21-\x7E]+|(?:[Dd][Oo][Ii]:\s*)?10\.\d{4,9}/[\x21-\x7E]+|[Dd][Oo][Ii]\.org/[\x21-\x7E]+)"""
+// A source label: one to five title-cased words ("PLOS ONE", "Archive Example"), or a short Chinese label with a colon.
+private const val SOURCE_LABEL = """(?:\p{Lu}[\p{L}\p{N}&.'-]*(?:\s+\p{Lu}[\p{L}\p{N}&.'-]*){0,4}\s*[|:：·–—-]?|\p{IsHan}{1,8}\s*[:：])"""
+private val linkOnlyLine = Regex("""^(?:$SOURCE_LABEL\s*)?$LINK$""")
+
+/**
+ * A short block that is a running header, page counter, funding/ethics note, or a link standing on its own line
+ * (the whole line is a link, or a source label followed by one) is not something the section guide may quote.
+ * Any other block that carries a link is a sentence citing it, and stays.
+ */
+internal fun isHeaderLikeBlock(block: SourceBlock): Boolean {
+    if (block.heading) return false
+    val text = block.text.trim()
+    if (text.length > 160) return false
+    return LiteratureScaffoldNoise.rejectsSentence(text) || linkOnlyLine.matches(text)
 }

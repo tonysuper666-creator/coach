@@ -179,8 +179,8 @@ internal open class BookExplainer(private val settings: DesktopConnectionSetting
         bookPages: Int,
         requestId: String = UUID.randomUUID().toString().replace("-", ""),
     ): SectionGuideResult {
-        val body = context.sectionBlocks.filterNot { it.heading }
-        if (!BookLessonWire.fits(body)) return SectionGuideResult.Refused(BookLessonWire.TOO_LONG)
+        val body = ExplainWire.sectionGuideBody(context)
+        ExplainWire.sectionGuideRefusal(body)?.let { return it }
         val wire = ExplainWire.sectionGuideRequest(requestId, body, bookPages, context)
         return sendGuide(wire, body, requestId)
     }

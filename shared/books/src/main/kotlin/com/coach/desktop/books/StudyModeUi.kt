@@ -113,7 +113,9 @@ internal fun StudyModeSelectorButton(
                 Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                val safeDefaultReason = if (!preference.examMode && preference.defaultReason.contains("考")) {
+                val oldExamReason = preference.defaultReason.startsWith("距考试还有") ||
+                    preference.defaultReason.startsWith("已关联课程备考")
+                val safeDefaultReason = if (!preference.examMode && oldExamReason) {
                     "按章节顺序读，随时可以切换学法。"
                 } else {
                     preference.defaultReason

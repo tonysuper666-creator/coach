@@ -613,6 +613,141 @@ class ReadingMethodTest {
         assertTrue(shelf.startsWith("学法："))
     }
 
+    @Test
+    fun structuredImradPaperWithoutLiteralAbstractUsesPaperStudyModeAndIgnoresStatNoise() {
+        val nodes = listOf(
+            BookTocNode("c1", null, 1, 1, TocNodeKind.CHAPTER, null, "Introduction", 1, 2, source = HeadingSource.PDF_OUTLINE),
+            BookTocNode("c2", null, 2, 1, TocNodeKind.CHAPTER, null, "Methods", 3, 4, source = HeadingSource.PDF_OUTLINE),
+            BookTocNode("c3", null, 3, 1, TocNodeKind.CHAPTER, null, "Results", 5, 7, source = HeadingSource.PDF_OUTLINE),
+            BookTocNode("c4", null, 4, 1, TocNodeKind.CHAPTER, null, "Discussion", 8, 9, source = HeadingSource.PDF_OUTLINE),
+            BookTocNode("c5", null, 5, 1, TocNodeKind.BACK_MATTER, null, "References", 10, 10, source = HeadingSource.PDF_OUTLINE),
+        )
+        val pages = listOf(
+            BookPage(1, "OPEN ACCESS\nDOI: 10.3389/fdgth.2026.1855835\nKeywords: search behaviour, system performance\nWe analyze 1.49 million search queries."),
+            BookPage(2, "Table 1 (n = 605). Significant difference (χ2 = 12.4, p = 1.2 × 10−4) and (H = 8.3, p < 0.05)."),
+            BookPage(3, "COVID-19 = coronavirus disease 2019; OR = odds ratio; CI = confidence interval; https://example.org/?a=1&b=2"),
+        ) + (4..10).map { BookPage(it, "Results for group (p = 0.02, r ≈ 0.81) with count (≥ 10).") }
+        val book = Textbook(
+            id = "frontiers-shape",
+            title = "Nationwide Evaluation of Search Behaviour and System Performance",
+            format = "pdf",
+            pages = pages,
+            structure = BookStructure(
+                pageRoles = emptyMap(),
+                sections = emptyList(),
+                source = HeadingSource.PDF_OUTLINE.name,
+                tocNodes = nodes,
+            ),
+        )
+        val signals = ReadingMethodSignalsReader.fromBook(book)
+        assertEquals(0, signals.formulaMarks)
+        val choice = ReadingMethodSelector.choose(signals)
+        assertEquals(ReadingMethod.DURING, choice.method)
+        assertTrue("是一篇论文" in choice.reason, choice.reason)
+        assertFalse("有公式" in choice.reason, choice.reason)
+
+        val pref = SmartDefaultModeResolver.resolve(
+            bookId = book.id,
+            title = book.title,
+            format = book.format,
+            pageCount = book.pages.size,
+            sampleText = pages.take(8).joinToString("\n") { it.text },
+            materialKind = null,
+            inCourse = false,
+            courseExamDate = null,
+            inBooklist = false,
+            testedSectionRatio = 0.0,
+            readChapterRatio = 0.0,
+            tocTitles = nodes.map { it.title },
+        )
+        assertEquals(BookStudyMode.QUESTION_DRIVEN, pref.mode)
+        assertEquals(ExplainDetailLevel.BRIEF, pref.detailLevel)
+        assertEquals(choice.reason, pref.defaultReason)
+    }
+
+    @Test
+    fun classicalMeditationsBooksAreRecognizedAsClassicNotShortStoriesOrNovel() {
+        val nodes = (1..12).map { n ->
+            val roman = listOf("I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII")[n - 1]
+            BookTocNode("b$n", null, n, 1, TocNodeKind.CHAPTER, roman, "Book $roman", n * 6, n * 6 + 5, source = HeadingSource.EPUB_TOC)
+        } + listOf(
+            BookTocNode("end", null, 13, 1, TocNodeKind.BACK_MATTER, null, "Endnotes", 79, 84, source = HeadingSource.EPUB_TOC),
+            BookTocNode("unc", null, 14, 1, TocNodeKind.BACK_MATTER, null, "Uncopyright", 85, 86, source = HeadingSource.EPUB_TOC),
+        )
+        assertEquals(TocNodeKind.BACK_MATTER, BookTocWaterfall.classifyOutlineLabel("Uncopyright").kind)
+        val pages = (1..86).map { p ->
+            when (p) {
+                1 -> BookPage(1, "Meditations")
+                3 -> BookPage(3, "Marcus Aurelius Antoninus. Book I. 1. Synthetic opening note on steady character.")
+                10 -> BookPage(10, "\"Do each act as your last,\" said Antoninus. He said we must guard the inner principle, said he.")
+                else -> BookPage(p, "Reflect on what nature requires and keep tranquil.")
+            }
+        }
+        val book = Textbook(
+            id = "meditations-long",
+            title = "Meditations",
+            format = "epub",
+            pages = pages,
+            structure = BookStructure(
+                pageRoles = emptyMap(),
+                sections = emptyList(),
+                source = HeadingSource.EPUB_TOC.name,
+                tocNodes = nodes,
+            ),
+        )
+        val signals = ReadingMethodSignalsReader.fromBook(book)
+        assertEquals(12, signals.numberedChapters)
+        val choice = ReadingMethodSelector.choose(signals)
+        assertEquals(ReadingMethod.DURING, choice.method)
+        assertTrue("古典哲学" in choice.reason && "12 卷" in choice.reason, choice.reason)
+        assertFalse("则短篇" in choice.reason, choice.reason)
+        assertFalse("是小说" in choice.reason, choice.reason)
+
+        val pref = SmartDefaultModeResolver.resolve(
+            bookId = book.id,
+            title = book.title,
+            format = book.format,
+            pageCount = book.pages.size,
+            sampleText = pages.take(8).joinToString("\n") { it.text },
+            bodySample = pages.drop(8).take(4).joinToString("\n") { it.text },
+            materialKind = null,
+            inCourse = false,
+            courseExamDate = null,
+            inBooklist = false,
+            testedSectionRatio = 0.0,
+            readChapterRatio = 0.0,
+            tocTitles = nodes.map { it.title },
+        )
+        assertEquals(BookStudyMode.READ_THROUGH, pref.mode)
+        assertEquals(ExplainDetailLevel.ORIGINAL_ONLY, pref.detailLevel)
+        assertEquals(ExplainLanguage.BILINGUAL, pref.explainLang)
+        assertEquals(choice.reason, pref.defaultReason)
+    }
+
+    @Test
+    fun figurativeFormulaWordsDoNotTriggerFormulaSignalWhileRealEquationsDo() {
+        val prose = Textbook(
+            id = "essays",
+            title = "Collected Essays",
+            format = "epub",
+            pages = listOf(
+                BookPage(1, "We cannot formulate life by a dead formula or a spiritual equation; such formulas fail."),
+                BookPage(2, "Another formula and another equation of conduct are discussed in plain words."),
+            ),
+        )
+        assertEquals(0, ReadingMethodSignalsReader.fromBook(prose).formulaMarks)
+
+        val mechanics = Textbook(
+            id = "wfs",
+            title = "Wrench Feasible Set",
+            format = "pdf",
+            pages = listOf(
+                BookPage(1, "By equation (1) and equation (2):\nτ = −W(q)t\nJ(q) = UΣV\nP(x) = a + b * x"),
+            ),
+        )
+        assertTrue(ReadingMethodSignalsReader.fromBook(mechanics).formulaMarks >= ReadingMethodSelector.FORMULA_MARKS_FOR_TEXTBOOK)
+    }
+
     private data class Case(val file: String, val signals: ReadingMethodSignals, val method: ReadingMethod, val reason: String)
 
     private fun sig(

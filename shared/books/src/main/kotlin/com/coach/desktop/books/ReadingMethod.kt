@@ -367,15 +367,63 @@ internal object ReadingMethodSignalsReader {
         """(?i)^(?:\d+(?:\.\d+)*[\s.:：、]+)?(?:answers?(?:\s+to(?:\s+the)?(?:\s+(?:exercises?|problems?|questions?))?)?|solutions?(?:\s+to(?:\s+the)?(?:\s+(?:exercises?|problems?))?)?|answer\s+key|习题答案|参考答案|练习答案)$""",
     )
     private val numberedProblem = Regex("""^(?:\(\d{1,2}\)|\d{1,2}[.)])\s+\S.{6,}""")
-    private val formulaMark = Regex("""公式|equation|formula|[=∑∫≤≥≈≠]""", RegexOption.IGNORE_CASE)
-    private val formulaWord = Regex("""公式|equation|formula""", RegexOption.IGNORE_CASE)
+    private val urlLike = Regex("""(?i)\b(?:https?://|www\.)\S+""")
+    private val promptPlaceholder = Regex("""\{[a-z]{2,}_[a-z0-9_]{2,}\}""")
+    private val calculusOrTexSymbol = Regex("""[∑∫∏√∂∇∈]|\\(?:frac|sum|int|sqrt|alpha|beta|gamma|theta|sigma|lambda|cdot|times)\b|\$\$""")
+    private val numberedFormulaRef = Regex("""(?i)\b(?:equations?|eq\.|formulas?)\s*\(?\d+|公式\s*[（(]?\d+""")
+    private val chainedEquality = Regex("""\b[\p{L}0-9_]+(?:\s*=\s*[\p{L}0-9_]+){2,}""")
+    private val setEquation = Regex("""\b[\p{L}][\p{L}0-9_]*\s*=\s*\|?\{[^}\n]{2,60}\}""")
+    private val functionOrSubscriptEq = Regex(
+        """(?:[\p{L}][\p{L}0-9_\u0300-\u036f]*\s*(?:\([^()\n]{1,40}\)|\[[^\[\]\n]{1,40}\])\s*=\s*\S|[\p{L}]\s*=\s*[-−+]?\s*[\p{L}][\p{L}0-9_+*^\u0300-\u036f]*\s*\([^()\n]{1,32}\))""",
+    )
+    private val operatorEquation = Regex(
+        """(?<![<>!])(?:(?:\$?\d+(?:\.\d+)?|[\p{L}][\p{L}0-9_]*)\s*(?:[+×*/^]|\s[-−]\s)\s*(?:\$?\d+(?:\.\d+)?|[\p{L}][\p{L}0-9_]*)\s*=\s*[-−+]?\$?[\p{L}0-9_]|(?:[\p{L}][\p{L}0-9_]*|\$?\d+(?:\.\d+)?)\s*=\s*[-−+]?(?:\$?\d+(?:\.\d+)?|[\p{L}][\p{L}0-9_]*)\s*(?:[+×*/^]|\s[-−]\s)\s*(?:\$?\d+(?:\.\d+)?|[\p{L}][\p{L}0-9_]*))""",
+    )
+    private val scientificStatPValue = Regex("""(?i)\b(?:p|α|alpha)\s*=\s*\d+(?:\.\d+)?\s*[×x*]\s*10\b""")
+    private val standaloneAssignmentLine = Regex(
+        """^[\p{L}][\p{L}0-9_\u0300-\u036f]{0,6}\s*=\s*[-−+]?(?:\d+(?:\.\d+)?|[\p{L}][\p{L}0-9_\u0300-\u036f+\-−×*/^()\s]{0,20})$""",
+    )
+    private val statVarName = Regex("""(?i)^(?:n|p|r|t|f|z|h|u|w|k|m|df|sd|se|ci|or|aor|hr|rr|iqr|age|mean|α|alpha|β|beta|χ2|χ²)$""")
     private val historyCue = Regex("""(?i)history|historical|dynasty|历史|战争|史記|史记|本紀|本纪|世家|列傳|列传""")
     private val argumentCue = Regex("""(?i)treatise|essay|discourse|inquiry|论著|学说""")
     private val literatureCue = Regex("""(?i)novel|poem|poetry|fiction|小说|散文|杂文""")
     private val lectureKind = Regex("""(?i)lecture|slides?""")
     private val numberedChapterTitle = Regex(
-        """^(?:第?\s*[零〇一二三四五六七八九十百千万两兩0-9]{1,4}\s*[章节篇]|導言[零〇一二三四五六七八九十百]+|論[零〇一二三四五六七八九十百]+|[\p{IsHan}]{1,6}第[一二三四五六七八九十百]+)$""",
+        """^(?:第?\s*[零〇一二三四五六七八九十百千万两兩0-9]{1,4}\s*[章节篇卷部回]|導言[零〇一二三四五六七八九十百]+|論[零〇一二三四五六七八九十百]+|[\p{IsHan}]{1,6}第[一二三四五六七八九十百]+|(?i:(?:chapter|book|part|volume|vol\.?|meditation)\s+(?:[0-9]{1,4}|[ivxlcdm]{1,7})\b.*|(?:the\s+)?(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)\s+(?:book|chapter|part)\b.*))$""",
     )
+
+    internal fun countFormulaMarks(text: String, ocr: Boolean): Int {
+        if (text.isBlank()) return 0
+        val cleaned = urlLike.replace(text, " ")
+        if (ocr) {
+            return numberedFormulaRef.findAll(cleaned).count()
+        }
+        var count = calculusOrTexSymbol.findAll(cleaned).count() +
+            numberedFormulaRef.findAll(cleaned).count()
+        for (rawLine in cleaned.lineSequence()) {
+            val line = promptPlaceholder.replace(rawLine, " ").trim()
+            if (line.isEmpty() || '=' !in line) continue
+            if (chainedEquality.containsMatchIn(line)) {
+                count += chainedEquality.findAll(line).sumOf { m -> m.value.count { it == '=' } }
+                continue
+            }
+            if (setEquation.containsMatchIn(line) || functionOrSubscriptEq.containsMatchIn(line)) {
+                count++
+                continue
+            }
+            if (!scientificStatPValue.containsMatchIn(line) && operatorEquation.containsMatchIn(line)) {
+                count++
+                continue
+            }
+            if (line.length <= 32 && standaloneAssignmentLine.matches(line)) {
+                val lhs = line.substringBefore('=').trim()
+                val rhs = line.substringAfter('=').trim()
+                val isStatNumber = statVarName.matches(lhs) && rhs.matches(Regex("""[-−+]?\d+(?:\.\d+)?%?"""))
+                if (!isStatNumber) count++
+            }
+        }
+        return count
+    }
 
     fun fromBook(book: Textbook, materialKind: String? = null, sourceName: String? = null): ReadingMethodSignals {
         val titles = book.tocNodes.map { it.title }
@@ -396,7 +444,7 @@ internal object ReadingMethodSignalsReader {
             if (page.number < bodyStart) continue
             if (seen < 40 && formulaMarks < 12) {
                 seen++
-                formulaMarks += (if (page.ocr) formulaWord else formulaMark).findAll(page.text).count()
+                formulaMarks += countFormulaMarks(page.text, page.ocr)
                 formulaMarks += page.illustrations.count { it.kind == PageVisualKind.FORMULA }
             }
             if (page.number in covered) continue
@@ -418,6 +466,9 @@ internal object ReadingMethodSignalsReader {
         val chapterNodes = book.tocNodes.filter { it.kind == TocNodeKind.CHAPTER }
         val chapters = chapterNodes.size.takeIf { it > 0 } ?: titles.size
         val numberedChapters = chapterNodes.count { numberedChapterTitle.containsMatchIn(it.title.trim()) }
+        val tocDivisionTitles = book.tocNodes
+            .filter { it.kind != TocNodeKind.FRONT_MATTER }
+            .map { it.title }
         val lecture = book.format.equals("pptx", ignoreCase = true) ||
             (materialKind != null && lectureKind.containsMatchIn(materialKind)) ||
             lectureKind.containsMatchIn(book.title) ||
@@ -439,12 +490,15 @@ internal object ReadingMethodSignalsReader {
                 book.pages.count { it.ocr } * 2 >= book.pages.size,
             classicalChinese = ClassicalAnnotationLayer.isClassicalChineseBook(book),
             genre = BookReadingGenre.detect(
-                book.title,
-                book.pages.take(BookReadingGenre.OPENING_PAGES).joinToString("\n") { it.text.take(BookReadingGenre.SAMPLE_CHARS) },
-                BookReadingGenre.bodyPages(book.pages.size).joinToString("\n") { page ->
+                title = book.title,
+                opening = book.pages.take(BookReadingGenre.OPENING_PAGES).joinToString("\n") { it.text.take(BookReadingGenre.SAMPLE_CHARS) },
+                body = BookReadingGenre.bodyPages(book.pages.size).joinToString("\n") { page ->
                     book.pages[page - 1].text.take(BookReadingGenre.SAMPLE_CHARS)
                 },
-                materialKind,
+                materialKind = materialKind,
+                tocTitles = tocDivisionTitles,
+                format = book.format,
+                pageCount = book.pages.size,
             ),
         )
     }

@@ -170,8 +170,9 @@ internal object SmartDefaultModeResolver {
         today: LocalDate = LocalDate.now(),
         courseIsExam: Boolean = !courseExamDate.isNullOrBlank(),
         bodySample: String = "",
+        tocTitles: List<String> = emptyList(),
     ): BookStudyPreference {
-        val isEnglishHeavy = LATIN_WORD_RE.findAll(sampleText.ifBlank { title }).count() >= 5
+        val isEnglishHeavy = LATIN_WORD_RE.findAll("$sampleText\n$bodySample".ifBlank { title }).count() >= 5
         val defaultLang = if (isEnglishHeavy) ExplainLanguage.BILINGUAL else ExplainLanguage.ZH
         val daysToExam = courseExamDate?.takeIf { it.isNotBlank() }?.let { raw ->
             runCatching { ChronoUnit.DAYS.between(today, LocalDate.parse(raw.trim())) }.getOrNull()
@@ -215,10 +216,18 @@ internal object SmartDefaultModeResolver {
                 explainLang = defaultLang,
             )
         }
-        BookReadingGenre.detect(title, sampleText, bodySample, materialKind)?.let { genre ->
+        BookReadingGenre.detect(
+            title = title,
+            opening = sampleText,
+            body = bodySample,
+            materialKind = materialKind,
+            tocTitles = tocTitles,
+            format = format,
+            pageCount = pageCount,
+        )?.let { genre ->
             return BookStudyPreference(
                 bookId = bookId,
-                mode = BookStudyMode.READ_THROUGH,
+                mode = genre.studyMode,
                 defaultReason = genre.reason,
                 detailLevel = genre.detail,
                 explainLang = defaultLang,
@@ -246,7 +255,7 @@ internal object SmartDefaultModeResolver {
                 userLocked = false,
                 defaultReason = "一般读物默认只看原文不打扰，需要时可随时开伴读或换学法。",
                 detailLevel = ExplainDetailLevel.ORIGINAL_ONLY,
-                explainLang = ExplainLanguage.ZH,
+                explainLang = defaultLang,
             )
         }
         // Language determines the explanation language, not the genre.
@@ -905,11 +914,19 @@ internal object StudyModeStore {
                     saveInDb(db, automatic)
                     automatic
                 } else {
-                    automatic.copy(
+                    val refreshed = automatic.copy(
                         dailyMinutes = saved.dailyMinutes,
                         inquiryQuestion = saved.inquiryQuestion,
                         updatedAt = saved.updatedAt,
                     )
+                    if (saved.mode != refreshed.mode ||
+                        saved.defaultReason != refreshed.defaultReason ||
+                        saved.detailLevel != refreshed.detailLevel ||
+                        saved.explainLang != refreshed.explainLang
+                    ) {
+                        saveInDb(db, refreshed)
+                    }
+                    refreshed
                 }
             }
         }.getOrElse {
@@ -1067,10 +1084,20 @@ internal object StudyModeStore {
         }
         val inBooklist = courseCtx.inBooklist
         var totalSections = 0
+        val tocTitles = mutableListOf<String>()
         if (BookSchemaMigration.tableExists(db, "book_toc_nodes")) {
-            db.prepareStatement("SELECT COUNT(*) FROM book_toc_nodes WHERE book=?").use { s ->
+            db.prepareStatement("SELECT kind, title FROM book_toc_nodes WHERE book=? ORDER BY ordinal").use { s ->
                 s.setString(1, bookId)
-                s.executeQuery().use { r -> if (r.next()) totalSections = r.getInt(1) }
+                s.executeQuery().use { r ->
+                    while (r.next()) {
+                        totalSections++
+                        val kind = r.getString(1).orEmpty()
+                        val nodeTitle = r.getString(2).orEmpty()
+                        if (kind != "FRONT_MATTER" && nodeTitle.isNotBlank()) {
+                            tocTitles += nodeTitle
+                        }
+                    }
+                }
             }
         }
         if (totalSections <= 0 && BookSchemaMigration.tableExists(db, "book_study_chunks")) {
@@ -1122,6 +1149,7 @@ internal object StudyModeStore {
             testedSectionRatio = testedRatio,
             readChapterRatio = readRatio,
             courseIsExam = effectiveIsExam,
+            tocTitles = tocTitles,
         )
     }
 

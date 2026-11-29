@@ -65,7 +65,19 @@ internal object BookTocWaterfall {
         RegexOption.IGNORE_CASE,
     )
     private val BACK_MATTER_TITLE = Regex(
-        """^(?:Bibliography|References|Solutions|Answer\s+Key|Colophon|Uncopyright|Conflicts?\s+of\s+Interests?(?:\s+Statement)?|Works\s+Cited|(?:Author|Subject|Name|General)\s+Index|Index|Glossary|Endnotes|参考文献|引用文献|索\s*引|主题索引|人名索引|后\s*记|跋|[\p{IsHan}]{1,6}跋|經典釋文|[\p{IsHan}]{2,10}音義|注\s*釋|註\s*釋)$""",
+        """^(?:Bibliography|References|Solutions|Answer\s+Key|Afterword|Colophon|Uncopyright|Conflicts?\s+of\s+Interests?(?:\s+Statement)?|Works\s+Cited|(?:Author|Subject|Name|General)\s+Index|Index|Glossary|Endnotes|参考文献|引用文献|索\s*引|主题索引|人名索引|后\s*记|跋|[\p{IsHan}]{1,6}跋|經典釋文|[\p{IsHan}]{2,10}音義|注\s*釋|註\s*釋)$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ACKNOWLEDGEMENTS_TITLE = Regex(
+        """^(?:(?:Authors?|Publishers?)[’']?s?\s+)?Acknowledg(?:e)?ments?$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val PUBLICATION_NOTE_TITLE = Regex(
+        """^(?:Author\s+Contributions?|Funding\s+Statement|Data\s+Availability\s+Statement|Ethics\s+Statement|Supporting\s+Information|Supplementary\s+Material|Generative\s+AI\s+Statement|Publisher[’']s\s+Note)$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val REFERENCE_LIST_TITLE = Regex(
+        """^(?:Bibliography|References|Works\s+Cited|参\s*考\s*文\s*献|引用文献)$""",
         RegexOption.IGNORE_CASE,
     )
     private val INDEX_BACK_MATTER_TITLE = Regex(
@@ -81,7 +93,9 @@ internal object BookTocWaterfall {
         RegexOption.IGNORE_CASE,
     )
     private val BOOK_PREFIX = Regex("""(?i)^Book\s+([IVXLC]+|\d+)[.:]\s+.+$""")
-    private val EPUB_BOOK_CHAPTER = Regex("""(?i)^Book\s+([IVXLCDM]+|\d{1,4})\.?$""")
+    private val EPUB_BOOK_CHAPTER = Regex(
+        """(?i)^(?:Book\s+([IVXLCDM]+|\d{1,4})|(?:The\s+)?(First|Second|Third|Fourth|Fifth|Sixth|Seventh|Eighth|Ninth|Tenth|Eleventh|Twelfth)\s+Book)\.?$""",
+    )
     private val EPUB_OPENING_CREDIT = Regex("""(?i)^(?:Translated\s+by\s+.+|(?:Persons|Characters)\s+of\s+the\s+Dialogue)[.:]?$""")
     private val ROMAN_CHAPTER = Regex("""^([IVXLC]+)\.?\s+([A-Z][A-Z\s’'—-]{2,})$""")
     private val FRONT_EXTRA = Regex("""(?i)^(?:Illustrations|List of Illustrations|Introductory Note|\d{4}|\p{L}+[ ]*copyright)[.:]?$""")
@@ -264,7 +278,7 @@ internal object BookTocWaterfall {
         if (cleaned.isEmpty() || FRONT_SCAFFOLD_NOISE.matches(comparable)) {
             return ClassifiedOutline(TocNodeKind.FRONT_MATTER, null, cleaned, isScaffoldNoise = true)
         }
-        if (BACK_MATTER_TITLE.matches(comparable) || LICENSE_TITLE.matches(cleaned)) {
+        if (BACK_MATTER_TITLE.matches(comparable) || PUBLICATION_NOTE_TITLE.matches(comparable) || LICENSE_TITLE.matches(cleaned)) {
             return ClassifiedOutline(TocNodeKind.BACK_MATTER, null, cleaned)
         }
         if (FRONT_MATTER_TITLE.matches(comparable) || FRONT_EXTRA.matches(cleaned)) {
@@ -451,7 +465,6 @@ internal object BookTocWaterfall {
         var inBackSection: BookPageRole? = null
         val indexHeading = Regex("""^(?:索\s*引|主题索引|人名索引|关键词索引|Index|Subject\s+Index|Author\s+Index)$""", RegexOption.IGNORE_CASE)
         val indexEntry = Regex("""^.{2,60}?[,，、]\s*(?:p\.?\s*)?\d{1,5}(?:\s*[-–—,，、]\s*\d{1,5})*\s*$""", RegexOption.IGNORE_CASE)
-        val refHeading = Regex("""^(?:参\s*考\s*文\s*献|引用文献|References|Bibliography|Works\s+Cited)$""", RegexOption.IGNORE_CASE)
         val refEntry = Regex("""^(?:\[\d{1,4}\]|\d{1,3}[.．]\s+.{10,}(?:\d{4}|出版社|Press|Journal|Vol\.|pp\.))""")
         val frontHeading = Regex("""^(?:前\s*言|序\s*言?|自\s*序|编\s*者\s*按|凡\s*例|致\s*谢|Preface|Foreword|About\s+the\s+Authors?|Acknowledgments?)$""", RegexOption.IGNORE_CASE)
         val romanOnly = Regex("""^(?:[-–—]\s*)?[ivxlcdm]+(?:\s*[-–—])?$""", RegexOption.IGNORE_CASE)
@@ -478,7 +491,7 @@ internal object BookTocWaterfall {
             }
             val firstHeading = nonPage.firstOrNull()?.text?.trim().orEmpty().trimStart('#').trim()
             val hasIdxH = nonPage.any { indexHeading.matches(it.text.trim().trimStart('#').trim()) }
-            val hasRefH = nonPage.any { refHeading.matches(it.text.trim().trimStart('#').trim()) }
+            val hasRefH = nonPage.any { REFERENCE_LIST_TITLE.matches(it.text.trim().trimStart('#').trim()) }
             val hasFrontH = nonPage.any { frontHeading.matches(it.text.trim().trimStart('#').trim()) }
             val startsMain = BookStructurePlanner.matchHeadingRule(firstHeading, false)?.level == 1
 
@@ -608,12 +621,14 @@ internal object BookTocWaterfall {
 
         val preClassified = effectiveCandidates.mapIndexed { index, cand ->
             val classified = classifyOutlineLabel(cand.rawTitle, cand.rawLevel)
-            val volume = if (epub) EPUB_BOOK_CHAPTER.matchEntire(classified.title) else null
+            val volume = if (epub) EPUB_BOOK_CHAPTER.matchEntire(classified.title)?.takeIf {
+                cand.rawLevel == 1 || it.groups[2] == null
+            } else null
             if (volume == null) classified else {
                 val hasChapters = effectiveCandidates.asSequence().drop(index + 1)
                     .takeWhile { it.rawLevel > cand.rawLevel }.any { CHAPTER_EXPLICIT.matches(it.rawTitle) }
                 classified.copy(kind = if (hasChapters) TocNodeKind.PART else TocNodeKind.CHAPTER,
-                    numberLabel = volume.groupValues[1])
+                    numberLabel = volume.groupValues[1].ifEmpty { volume.groupValues[2] })
             }
         }
         fun isExplicitEpubChapter(index: Int): Boolean {
@@ -624,6 +639,8 @@ internal object BookTocWaterfall {
         }
         val firstExplicitChapter = if (epub) effectiveCandidates.indices.firstOrNull(::isExplicitEpubChapter) ?: -1 else -1
         val lastExplicitChapter = if (firstExplicitChapter >= 0) effectiveCandidates.indices.last(::isExplicitEpubChapter) else -1
+        val firstExplicitVolumeIsSpelledOut = preClassified.getOrNull(firstExplicitChapter)?.title
+            ?.let(EPUB_BOOK_CHAPTER::matchEntire)?.groups?.get(2) != null
         var seenChapter = false
         var lastChapterNum: Int? = null
         var currentBodyRawLevel: Int? = null
@@ -685,7 +702,9 @@ internal object BookTocWaterfall {
                 inherited != null -> classified.copy(kind = inherited)
                 epub && index < firstExplicitChapter &&
                     (normTitleCompare == normalizeComparable(classified.title) || EPUB_OPENING_CREDIT.matches(classified.title)) ->
-                    classified.copy(isScaffoldNoise = true)
+                    // Retain existing entries when written-out volume labels newly identify the body.
+                    if (firstExplicitVolumeIsSpelledOut) classified.copy(kind = TocNodeKind.FRONT_MATTER)
+                    else classified.copy(isScaffoldNoise = true)
                 nativeOutline && nestedUnderChapter && classified.kind == TocNodeKind.CHAPTER &&
                     CHAPTER_LEADING_NUM.matches(classified.title) ->
                     classified.copy(kind = if (directParent == TocNodeKind.CHAPTER) TocNodeKind.SECTION else TocNodeKind.SUBSECTION,
@@ -703,7 +722,8 @@ internal object BookTocWaterfall {
                 }
                 cnChapterUnderPart -> classified.copy(kind = TocNodeKind.CHAPTER)
                 !epub && seenChapter && cand.rawLevel == 1 && classified.kind == TocNodeKind.FRONT_MATTER &&
-                    cand.source == HeadingSource.HEADING_RULE ->
+                    cand.source == HeadingSource.HEADING_RULE &&
+                    !ACKNOWLEDGEMENTS_TITLE.matches(classified.title.trimEnd('.', ':')) ->
                     classified.copy(kind = TocNodeKind.CHAPTER)
                 !epub -> classified
                 classified.title == "正文" -> classified.copy(kind = TocNodeKind.SECTION)
@@ -754,7 +774,10 @@ internal object BookTocWaterfall {
             val (level, parentId) = when (info.kind) {
                 TocNodeKind.FRONT_MATTER, TocNodeKind.BACK_MATTER -> {
                     currentSectionId = null
-                    1 to null
+                    // References and indexes retain primary lookup entries.
+                    val title = info.title.trimEnd('.', ':')
+                    val level = if (REFERENCE_LIST_TITLE.matches(title) || INDEX_BACK_MATTER_TITLE.matches(title)) 1 else 2
+                    level to null
                 }
                 TocNodeKind.PART -> {
                     currentPartId = nodeId
@@ -804,7 +827,7 @@ internal object BookTocWaterfall {
             var nextBoundaryPage: Int? = null
             for (j in (i + 1) until draft.size) {
                 val other = draft[j]
-                if (other.level <= node.level) {
+                if (other.rangeLevel <= node.rangeLevel) {
                     nextBoundaryPage = other.startPage
                     break
                 }
@@ -819,6 +842,10 @@ internal object BookTocWaterfall {
             node.copy(ordinal = i, endPage = computedEnd.coerceIn(node.startPage, totalPages))
         }
     }
+
+    // Front and back matter remain independent source ranges even when indented in the directory.
+    private val BookTocNode.rangeLevel: Int
+        get() = if (kind == TocNodeKind.FRONT_MATTER || kind == TocNodeKind.BACK_MATTER) 1 else level
 
     // ---- Stage B: Extended Leading Printed TOC Parser ----
 
@@ -1295,7 +1322,8 @@ internal object BookTocWaterfall {
                 val prefix = match.groupValues[1]
                 val label = match.groupValues[2]
                 val appendix = APPENDIX_TITLE.matches(label)
-                val references = BACK_MATTER_TITLE.matches(label)
+                val references = REFERENCE_LIST_TITLE.matches(label)
+                val matter = classifyOutlineLabel(label).kind in setOf(TocNodeKind.FRONT_MATTER, TocNodeKind.BACK_MATTER)
                 if (pastReferences && !appendix) continue
                 val sameStyle = kotlin.math.abs(line.fontSizePt - introduction.fontSizePt) <= introduction.fontSizePt * 0.05
                 if (!sameStyle || line.bold != introduction.bold && number.isEmpty()) continue
@@ -1304,11 +1332,11 @@ internal object BookTocWaterfall {
                     number == "1" -> prefix.toIntOrNull() != null
                     else -> parseSmallRoman(prefix) == lastRoman + 1
                 }
-                if (!sameNumbering && !references && !appendix) continue
+                if (!sameNumbering && !matter && !appendix) continue
                 if (isRejectedHeadingCandidate(label, boldOrEnlarged = true) || label.last() in SENTENCE_ENDINGS) continue
                 val kind = when {
                     appendix -> TocNodeKind.APPENDIX
-                    references || FRONT_MATTER_TITLE.matches(label) -> TocNodeKind.BACK_MATTER
+                    matter -> TocNodeKind.BACK_MATTER
                     else -> TocNodeKind.CHAPTER
                 }
                 results += RawCandidate(title, 1, page.number, null, HeadingSource.TYPOGRAPHY,

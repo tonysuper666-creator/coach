@@ -4,6 +4,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import com.coach.ui.v7.V7TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -51,6 +55,7 @@ internal fun ChapterOpenQuestionCard(
     onOpenLogin: () -> Unit,
     onPointsGraded: (ChapterOpenQuestion, ChapterOpenAttempt) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
+    generateOnOpen: Boolean = true,
 ) {
     val colors = CoachTheme.colors
     val question = remember(draft.openQuestionJson, blocks, pageText) {
@@ -65,7 +70,7 @@ internal fun ChapterOpenQuestionCard(
     val saveDraft by rememberUpdatedState(onDraftChange)
 
     LaunchedEffect(chapterId, draft.openQuestionJson, fetchNonce, aiEnabled, explainer.loaded, explainer.identity, prose.size, language) {
-        if (question != null || !aiEnabled || prose.isEmpty()) return@LaunchedEffect
+        if (question != null || !aiEnabled || prose.isEmpty() || (!generateOnOpen && fetchNonce == 0)) return@LaunchedEffect
         if (fetchNonce == 0 && draft.openQuestionJson.isNotBlank()) {
             error = "保存的开放题读不出来，可以重新出一道。"
             return@LaunchedEffect
@@ -112,7 +117,7 @@ internal fun ChapterOpenQuestionCard(
                 Text(chapterTitle, style = MaterialTheme.typography.labelMedium, color = colors.fgSecondary)
             }
             when {
-                prose.isEmpty() -> CoachEmptyState(
+                prose.isEmpty() && question == null -> CoachEmptyState(
                     title = "这一章还没有可以出题的正文。",
                     hint = "翻到有正文的一页后再试。",
                 )
@@ -201,13 +206,19 @@ private fun ChapterOpenAnswerBody(
     var grading by remember(chapterId, attempts.size) { mutableStateOf(false) }
     var error by remember(chapterId, attempts.size) { mutableStateOf<String?>(null) }
     var trouble by remember(chapterId, attempts.size) { mutableStateOf(ExplainTrouble.Other) }
-    val latest = attempts.lastOrNull()
-    val missed = ChapterOpenJson.missedIds(latest)
+    val remaining = remember(question, attempts) { question.remainingPoints(attempts) }
+    val missed = remaining.map { it.id }
     val canRetry = attempts.size == 1 && missed.isNotEmpty()
     val answering = attempts.isEmpty() || canRetry
     val history = remember(attempts) { ChapterOpenJson.historyOf(attempts) }
 
     Text(question.displayStem(language), style = MaterialTheme.typography.bodyMedium, color = colors.fgPrimary)
+    if (attempts.isNotEmpty() && remaining.isNotEmpty()) {
+        Text("还要补读", style = MaterialTheme.typography.labelMedium, color = colors.fgSecondary)
+        remaining.forEach { point ->
+            Text(point.claim, style = MaterialTheme.typography.bodyMedium, color = colors.fgPrimary)
+        }
+    }
     attempts.forEachIndexed { index, attempt ->
         Text(
             if (index == 0) "第一次" else "再答一次",
@@ -326,5 +337,108 @@ private fun ChapterOpenAttempt.toGradeResponse(anchors: Map<String, BookCompanio
             )
         },
         summaryMetaLine = "已核对 ${items.size} 个得分点。",
+    )
+}
+
+@Composable
+internal fun BookChapterQuestionCard(
+    book: Textbook,
+    chapterGroup: ChapterSectionGroup,
+    proseGroup: ChapterSectionGroup?,
+    currentPage: Int,
+    language: ExplainLanguage,
+    draft: ChapterPracticeDraft,
+    explainer: BookExplainer,
+    aiEnabled: Boolean,
+    generateOnOpen: Boolean,
+    library: TextbookLibrary,
+    onDraftChange: (ChapterPracticeDraft) -> Unit,
+    onOpenAnchor: (BookCompanionAnchor) -> Unit,
+    onOpenLogin: () -> Unit,
+) {
+    ChapterOpenQuestionCard(
+        language = language,
+        bookId = book.id,
+        chapterId = chapterGroup.chapterId,
+        chapterTitle = chapterGroup.chapterTitle,
+        pageText = { page -> book.page(page)?.text },
+        blocks = ChapterCompanionGrouping.wireBlocks(proseGroup ?: chapterGroup),
+        draft = draft,
+        explainer = explainer,
+        aiEnabled = aiEnabled,
+        generateOnOpen = generateOnOpen,
+        onDraftChange = { next ->
+            onDraftChange(draft.copy(
+                bookId = book.id, tocNodeId = chapterGroup.chapterId, page = currentPage,
+                companionOpen = true, updatedAt = System.currentTimeMillis(),
+                openQuestionJson = next.openQuestionJson, openAttemptsJson = next.openAttemptsJson,
+                openAnswerDraft = next.openAnswerDraft,
+            ))
+        },
+        onOpenAnchor = onOpenAnchor,
+        onOpenLogin = onOpenLogin,
+        onPointsGraded = { question, attempt ->
+            library.recordConceptAnswers(
+                book = book,
+                expectedChapterId = chapterGroup.chapterId,
+                candidates = ConceptMasteryMap.candidatesForChapterOpen(question, attempt),
+                kind = ConceptAnswerKind.RUBRIC,
+                signal = LearnerSignalType.RUBRIC_GRADE,
+                guessed = false,
+                questionId = "${chapterGroup.chapterId}#open#${attempt.n}",
+                prompt = question.stem,
+            )
+        },
+    )
+}
+
+@Composable
+internal fun SavedChapterQuestionDialog(
+    book: Textbook,
+    target: BookTocNode,
+    library: TextbookLibrary,
+    explainer: BookExplainer,
+    language: ExplainLanguage,
+    currentDraft: ChapterPracticeDraft?,
+    onDraftChange: (ChapterPracticeDraft, Int) -> Unit,
+    onOpenAnchor: (BookCompanionAnchor) -> Unit,
+    onOpenLogin: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val chapter = remember(book, target.id) {
+        val span = BookChapterResolver.chapters(book).firstOrNull { it.tocNodeId == target.id }
+        ChapterSectionGroup(target.id, target.title, target.startPage, span?.lastPage ?: target.endPage,
+            span?.sectionIndices.orEmpty().mapNotNull(book.lessons::getOrNull))
+    }
+    val prose = remember(book, chapter) { ChapterCompanionGrouping.filterForCompanion(book, chapter) }
+    var draft by remember { mutableStateOf(currentDraft?.takeIf { it.openQuestionJson.isNotBlank() }) }
+    var loaded by remember { mutableStateOf(draft != null) }
+    LaunchedEffect(target.id) {
+        if (draft == null) {
+            draft = withContext(Dispatchers.IO) { library.loadChapterPracticeDraft(book.id, target.id) }
+            loaded = true
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        confirmButton = { V7TextButton(onClose, Modifier.testTag("chapter-question-close")) { Text("收起") } },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                val saved = draft
+                when {
+                    !loaded -> CoachLoadingDots(label = "正在打开章末题…")
+                    saved == null || saved.openQuestionJson.isBlank() -> Text("这道题的记录已不可用。")
+                    else -> BookChapterQuestionCard(
+                        book, chapter, prose, target.startPage, language, saved, explainer,
+                        aiEnabled = false, generateOnOpen = false, library = library,
+                        onDraftChange = { next ->
+                            draft = next
+                            onDraftChange(next, chapter.pageCount)
+                        },
+                        onOpenAnchor = onOpenAnchor, onOpenLogin = onOpenLogin,
+                    )
+                }
+            }
+        },
     )
 }

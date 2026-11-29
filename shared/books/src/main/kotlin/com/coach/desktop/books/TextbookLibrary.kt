@@ -2723,6 +2723,22 @@ internal class TextbookLibrary(
         ChapterProgressStore.savePracticeDraft(db, bookId, tocNodeId, pagesTotal, draft)
     }
 
+    @Synchronized fun chapterQuestionStatuses(bookId: String): Map<String, ChapterQuestionStatus> = database().use { db ->
+        db.prepareStatement(
+            """SELECT toc_node_id, practice_draft_json FROM book_chapter_progress
+                   WHERE book_id=? AND practice_draft_json LIKE '%"openQuestionJson"%'""",
+        ).use { query ->
+            query.setString(1, bookId)
+            query.executeQuery().use { rows ->
+                buildMap {
+                    while (rows.next()) {
+                        ChapterProgressStore.decodeDraft(rows.getString(2))?.questionStatus()?.let { put(rows.getString(1), it) }
+                    }
+                }
+            }
+        }
+    }
+
     @Synchronized fun loadChapterPracticeDraft(bookId: String, tocNodeId: String): ChapterPracticeDraft? = database().use { db ->
         ChapterProgressStore.loadPracticeDraft(db, bookId, tocNodeId)
     }

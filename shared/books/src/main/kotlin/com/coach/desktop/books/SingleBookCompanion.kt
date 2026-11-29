@@ -493,7 +493,7 @@ internal object ChapterProgressStore {
         }
     }
 
-    private fun decodeDraft(raw: String?): ChapterPracticeDraft? {
+    fun decodeDraft(raw: String?): ChapterPracticeDraft? {
         if (raw.isNullOrBlank() || raw == "{}") return null
         return runCatching { CompanionJson.decodeDraft(raw) }.getOrNull()
     }

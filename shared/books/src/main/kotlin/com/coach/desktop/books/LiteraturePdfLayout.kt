@@ -10,6 +10,8 @@ internal data class LiteraturePaperMeta(
     val title: String,
     val author: String = "",
     val year: String = "",
+    /** True when the title is a chapter that replaced a whole-book PDF-info title. */
+    val replacesWholeBook: Boolean = false,
 )
 
 internal object LiteratureTextNorm {
@@ -255,6 +257,10 @@ internal object LiteratureMetadata {
         "philosophy", "natural", "collected",
     )
     private val nameParticles = setOf("da", "de", "del", "della", "van", "von", "la", "le", "di", "du", "dos", "das", "al", "bin", "ibn")
+    /** A file whose stem is only a chapter number, such as chapter-03.pdf or ch3.pdf. */
+    private val numberedChapterStem = Regex(
+        """(?i)^(?:chapter|chap|ch|part|section|sec|unit|reading|week)[\s._\-]*\d{1,4}$|^\d{1,4}$""",
+    )
     private val filenameAuthorYear = Regex("""^([A-Za-z\u00C0-\u024F][\p{L}.'\- ]{1,48}?)\s*(?:\(|,\s*|\s+)(1[89]\d{2}|20\d{2})\)?(?:\s*[-–—:,]\s*(.+))?$""")
     private val filenameYearAuthor = Regex("""^(1[89]\d{2}|20\d{2})\s*[-–—_\s]+([A-Za-z\u00C0-\u024F][\p{L}.'\- ]{1,48}?)(?:\s*[-–—:,]\s*(.+))?$""")
     private val filenameDashAuthor = Regex("""^([A-Za-z\u00C0-\u024F][\p{L}.'\- ]{1,36}?)\s+[-–—]\s+(.+)$""")
@@ -346,14 +352,15 @@ internal object LiteratureMetadata {
             ?.takeIf { isUsefulTitle(it) }
         // A coursepack cover's "Book title:" is the collection. The chapter title is printed on a later page.
         val collection = bookLabeled ?: pdfTitle
-        // PDF info with no "Book title:" label is the paper, unless a large chapter matches the
-        // file name better than that title does. Then the PDF title is the whole book.
+        // PDF info with no "Book title:" label is the paper, unless a large chapter is the file
+        // name, or the file name is only a number. Then the PDF title is the whole book.
         val pdfTitleIsBareWork = pdfTitle != null && bookLabeled == null
-        val fileWords = filenameContentWords(sourceFilename ?: storedTitle)
+        val sourceName = sourceFilename ?: storedTitle
+        val fileWords = filenameContentWords(sourceName)
         val bodyChapter = if (chapterLabeled == null && workLabeled == null && pageTitleSpecial == null && collection != null) {
             val glyph = if (pdf != null) {
-                largeTypeChapterTitle(pdf, pages, collection, fileWords)?.takeUnless { found ->
-                    pdfTitleIsBareWork && !chapterBeatsStoredBook(found, pdfTitle, fileWords)
+                largeTypeChapterTitle(pdf, pages, collection, fileWords, pdfAuthor)?.takeUnless { found ->
+                    pdfTitleIsBareWork && !chapterBeatsStoredBook(found, pdfTitle, fileWords, sourceName, pdfAuthor)
                 }
             } else {
                 null
@@ -395,9 +402,12 @@ internal object LiteratureMetadata {
         val finalTitle = sanitizeDisplayTitle(
             bodyChapter ?: pdfTitle ?: pageTitle ?: preferredStored ?: academicPageTitle ?: fileTitle ?: unlabeled ?: decodedStored ?: strippedStem,
         ).take(220)
+        val replacesWholeBook = bodyChapter != null && pdfTitleIsBareWork &&
+            titleKey(finalTitle) == titleKey(bodyChapter) &&
+            titleKey(finalTitle) != titleKey(pdfTitle.orEmpty())
         // Priority: chapter or article label, then the title printed above the author, then a non-slug stored title.
         val finalAuthor = formatAuthorList((labeledAuthor ?: pdfAuthor ?: plainAuthor ?: expandedFileAuthor).orEmpty())
-        return LiteraturePaperMeta(bookId, finalTitle, finalAuthor, finalYear)
+        return LiteraturePaperMeta(bookId, finalTitle, finalAuthor, finalYear, replacesWholeBook)
     }
 
     internal fun extractFrontPageAcademicTitle(page1: String): String? {
@@ -667,12 +677,14 @@ internal object LiteratureMetadata {
      * before the real chapter. A person-name line is never a title. A large line whose
      * neighbor above is the same size but failed the title check is a cut from the middle.
      * When the file name shares words with one candidate, that candidate wins.
+     * A line that repeats the PDF author is a signature, even when the file name is that name.
      */
     private fun largeTypeChapterTitle(
         pdf: BookPdfDocument,
         pages: List<String>,
         bookTitle: String,
         fileWords: Set<String>,
+        pdfAuthor: String?,
     ): String? {
         val bookKey = titleKey(bookTitle)
         val limit = minOf(6, pdf.numberOfPages)
@@ -686,7 +698,7 @@ internal object LiteratureMetadata {
                 ?: lines.joinToString("\n") { it.text }
             if (courseCoverOrCopyrightPage(plain)) continue
             val bodySize = bodyPointSize(lines) ?: continue
-            found += chapterCandidates(lines, bodySize, repeated, bookKey)
+            found += chapterCandidates(lines, bodySize, repeated, bookKey, fileWords, pdfAuthor)
         }
         return pickChapterCandidate(found, fileWords)
     }
@@ -696,6 +708,8 @@ internal object LiteratureMetadata {
         bodySize: Float,
         repeated: Set<String>,
         bookKey: String,
+        fileWords: Set<String>,
+        pdfAuthor: String?,
     ): List<String> {
         val large = bodySize * 1.15f
         val found = mutableListOf<String>()
@@ -728,7 +742,10 @@ internal object LiteratureMetadata {
             index = cursor
             if (!followedByBodyParagraph(lines, cursor, bodySize)) continue
             val title = polishDisplayChapterTitle(run.joinToString(" "))
-            if (isPersonNameLine(title)) continue
+            // The PDF author is a signature even at four words. A two-word title still counts
+            // when the file name is that title, as with "Quantum Mechanics".
+            if (sameSignature(title, pdfAuthor)) continue
+            if (isPersonNameLine(title) && !filenameIsTheChapter(title, fileWords)) continue
             val key = titleKey(title)
             if (key.isEmpty() || !isUsefulTitle(title)) continue
             if (key == bookKey || bookKey.startsWith(key) || key.startsWith(bookKey)) continue
@@ -776,16 +793,57 @@ internal object LiteratureMetadata {
         return pool.maxWithOrNull(compareBy<String>({ sharedTitleWords(it, fileWords) }, { it.length }))
     }
 
+    /** Every content word of the file name is in the chapter, so the file is that chapter. */
+    private fun filenameIsTheChapter(chapter: String, fileWords: Set<String>): Boolean {
+        if (fileWords.isEmpty()) return false
+        val words = titleKey(chapter).split(' ')
+            .filter { it.length >= 4 && it.none(Char::isDigit) }
+            .toSet()
+        return fileWords.all { it in words }
+    }
+
+    /** "chapter-03.pdf" has no content words, but the number still marks one chapter. */
+    private fun numberedChapterFile(raw: String?): Boolean {
+        if (raw.isNullOrBlank()) return false
+        val stem = raw.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("""(?i)\.(?:pdf|epub|txt|md|markdown)$"""), "")
+            .trim()
+        return numberedChapterStem.matches(stem)
+    }
+
     /**
-     * A large chapter replaces a PDF-info title only when the file name is the chapter,
-     * not the book. A paper title that already shares those words stays.
+     * A large chapter replaces a PDF-info title when the file name is that chapter,
+     * or the file name is only a chapter number. A matching author line never does.
+     * A paper title that already shares more of the file name stays.
      */
-    private fun chapterBeatsStoredBook(chapter: String, pdfTitle: String?, fileWords: Set<String>): Boolean {
-        if (pdfTitle == null || fileWords.isEmpty()) return false
+    private fun chapterBeatsStoredBook(
+        chapter: String,
+        pdfTitle: String?,
+        fileWords: Set<String>,
+        sourceName: String?,
+        pdfAuthor: String?,
+    ): Boolean {
+        if (pdfTitle == null || sameSignature(chapter, pdfAuthor)) return false
+        if (filenameIsTheChapter(chapter, fileWords)) return true
+        if (numberedChapterFile(sourceName) && !isPersonNameLine(chapter)) return true
+        if (fileWords.isEmpty()) return false
         val need = if (fileWords.size <= 1) fileWords.size else 2
         val chapterHits = sharedTitleWords(chapter, fileWords)
         if (chapterHits < need) return false
         return chapterHits > sharedTitleWords(pdfTitle, fileWords)
+    }
+
+    /** The large line and the PDF author are the same name, ignoring order and punctuation. */
+    private fun sameSignature(line: String, author: String?): Boolean {
+        if (author.isNullOrBlank()) return false
+        val lineKey = titleKey(line)
+        if (lineKey.isEmpty()) return false
+        if (titleKey(author) == lineKey) return true
+        val parts = author.split(Regex("""\s*;\s*|\s*,\s*""")).filter { it.isNotBlank() }
+        if (parts.size > 1 && parts.any { titleKey(it) == lineKey }) return true
+        val lineWords = lineKey.split(' ').filter { it.length >= 2 }.toSet()
+        val authorWords = titleKey(author).split(' ').filter { it.length >= 2 }.toSet()
+        return lineWords.size >= 2 && lineWords == authorWords
     }
 
     /**

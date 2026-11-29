@@ -1041,6 +1041,57 @@ class LiteratureFollowTest {
         }
     }
 
+    @Test fun pdfAuthorIsNotTheChapterWhenTheFileNameIsThatName() {
+        val root = Files.createTempDirectory("coach-follow-author-file-")
+        try {
+            val library = TextbookLibrary(root.resolve("library"))
+            val imported = library.importBook(authorNamedLikeTheFilePdf(root))
+            val meta = library.literaturePaperMeta(imported.id)
+            assertEquals("Patterns of Language Change", meta.title)
+            assertFalse("Tolkien" in meta.title, meta.title)
+            assertFalse(meta.replacesWholeBook)
+            val paper = LiteratureFollow.load(library, imported.id)
+            assertEquals("Patterns of Language Change", paper.title)
+            assertEquals(paper.title, library.facingTitle(imported.id, imported.title))
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun fileNameThatIsTheChapterBeatsTheWholeBook() {
+        val root = Files.createTempDirectory("coach-follow-filename-chapter-")
+        try {
+            val library = TextbookLibrary(root.resolve("library"))
+            val imported = library.importBook(quantumChapterPdf(root))
+            val meta = library.literaturePaperMeta(imported.id)
+            assertEquals("Quantum Mechanics", meta.title)
+            assertFalse("Collected Studies" in meta.title, meta.title)
+            assertTrue(meta.replacesWholeBook)
+            val paper = LiteratureFollow.load(library, imported.id)
+            assertEquals("Quantum Mechanics", paper.title)
+            assertEquals(paper.title, library.facingTitle(imported.id, imported.title))
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun numberedFileNameSelectsTheLargeChapter() {
+        val root = Files.createTempDirectory("coach-follow-numbered-chapter-")
+        try {
+            val library = TextbookLibrary(root.resolve("library"))
+            val imported = library.importBook(numberedRoyalSocietyPdf(root))
+            val meta = library.literaturePaperMeta(imported.id)
+            assertEquals("The Royal Society", meta.title)
+            assertFalse("Collected Studies" in meta.title, meta.title)
+            assertTrue(meta.replacesWholeBook)
+            val paper = LiteratureFollow.load(library, imported.id)
+            assertEquals("The Royal Society", paper.title)
+            assertEquals(paper.title, library.facingTitle(imported.id, imported.title))
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
     @Test fun pdfBookTitleStillUsesTheLargeTypeChapter() {
         val root = Files.createTempDirectory("coach-follow-book-in-pdf-info-")
         try {
@@ -1435,6 +1486,48 @@ class LiteratureFollowTest {
         )
     }
 
+    private fun authorNamedLikeTheFilePdf(root: Path): Path = pdfSized(
+        root,
+        "John-Ronald-Reuel-Tolkien.pdf",
+        "Patterns of Language Change",
+        author = "John Ronald Reuel Tolkien",
+    ) { _ ->
+        listOf(
+            listOf(
+                DrawnLine("Patterns of Language Change", 740f, 12f),
+                DrawnLine("John Ronald Reuel Tolkien", 690f, 20f),
+                DrawnLine("The keeper argued that the repository preserved provenance across decades.", 630f, 11f),
+            ),
+        )
+    }
+
+    private fun quantumChapterPdf(root: Path): Path = pdfSized(
+        root,
+        "Quantum-Mechanics.pdf",
+        "Collected Studies in Natural Philosophy",
+    ) { _ ->
+        listOf(
+            listOf(
+                DrawnLine("Collected Studies in Natural Philosophy", 740f, 12f),
+                DrawnLine("Quantum Mechanics", 690f, 20f),
+                DrawnLine("The keeper argued that the repository preserved provenance across decades.", 630f, 11f),
+            ),
+        )
+    }
+
+    private fun numberedRoyalSocietyPdf(root: Path): Path = pdfSized(
+        root,
+        "chapter-03.pdf",
+        "Collected Studies in Natural Philosophy",
+    ) { _ ->
+        listOf(
+            listOf(
+                DrawnLine("The Royal Society", 700f, 20f),
+                DrawnLine("The keeper argued that the repository preserved provenance across decades.", 640f, 11f),
+            ),
+        )
+    }
+
     private fun royalSocietyChapterPdf(root: Path): Path = pdfSized(
         root,
         "The-Royal-Society-1989.pdf",
@@ -1485,12 +1578,13 @@ class LiteratureFollowTest {
         name: String,
         title: String,
         labelStart: Int? = null,
+        author: String = "A. Keeper",
         pages: (PDDocument) -> List<List<DrawnLine>>,
     ): Path {
         val path = root.resolve(name)
         PDDocument().use { document ->
             document.documentInformation.title = title
-            document.documentInformation.author = "A. Keeper"
+            document.documentInformation.author = author
             val sheets = pages(document)
             sheets.forEach { lines ->
                 val sheet = PDPage()

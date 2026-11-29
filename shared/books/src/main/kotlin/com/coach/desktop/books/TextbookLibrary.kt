@@ -1988,13 +1988,23 @@ internal class TextbookLibrary(
     /**
      * Title for the follow page, the course card, and the reader header.
      * A file slug is replaced by the chapter or article title read from the body.
-     * A title that is already prose is only decoded and stripped of private-use characters.
+     * The catalog title is replaced the same way when extraction chose that chapter
+     * over a whole-book PDF title. Any other prose string is only decoded.
      */
     fun facingTitle(bookId: String, stored: String): String {
         val key = bookId + "\u0000" + stored
         facingTitleCache[key]?.let { return it }
         val resolved = if (!LiteratureMetadata.isFileSlug(stored)) {
-            sanitizeDisplayTitle(stored)
+            val decoded = sanitizeDisplayTitle(stored)
+            val chapter = runCatching {
+                val meta = literaturePaperMeta(bookId)
+                val picked = sanitizeDisplayTitle(meta.title)
+                val catalog = sanitizeDisplayTitle(book(bookId).title)
+                if (meta.replacesWholeBook && picked.isNotBlank() && !LiteratureMetadata.isFileSlug(picked) &&
+                    catalog == decoded && picked != decoded
+                ) picked else null
+            }.getOrNull()
+            chapter ?: decoded
         } else {
             runCatching {
                 literatureDisplayTitle(

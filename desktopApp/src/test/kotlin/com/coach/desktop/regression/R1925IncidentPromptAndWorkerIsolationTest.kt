@@ -21,6 +21,7 @@ import com.coach.desktop.DesktopCredentials
 import com.coach.desktop.DesktopIdentity
 import com.coach.desktop.WindowsTextbookGate
 import com.coach.desktop.WindowsTextbookHost
+import com.coach.desktop.books.ExplainStanceRequest
 import com.coach.desktop.books.BookExplainer
 import com.coach.desktop.books.BookScreen
 import com.coach.desktop.books.Citation
@@ -521,12 +522,13 @@ class R1925IncidentPromptAndWorkerIsolationTest {
             loaded = true
         }
 
-        override suspend fun explainSelection(
+        override suspend fun explainSelectionWithStance(
             kind: String,
             chosen: SourceBlock,
             context: ExplainSectionContext?,
             question: String?,
             history: List<FollowUpTurn>,
+            stanceRequest: ExplainStanceRequest?,
             requestId: String,
         ): ExplainResult {
             selections += chosen

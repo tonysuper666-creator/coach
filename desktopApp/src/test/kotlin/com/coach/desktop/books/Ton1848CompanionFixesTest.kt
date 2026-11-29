@@ -142,9 +142,10 @@ class Ton1848CompanionFixesTest {
             return CourseServerCallResult(buildJsonObject { }, null)
         }
 
-        override suspend fun explainLesson(
+        override suspend fun explainLessonWithStance(
             blocks: List<SourceBlock>,
             bookPages: Int,
+            stanceRequest: ExplainStanceRequest?,
             requestId: String,
         ): ExplainResult {
             lessonCalls += blocks
@@ -158,12 +159,13 @@ class Ton1848CompanionFixesTest {
             )
         }
 
-        override suspend fun explainSelection(
+        override suspend fun explainSelectionWithStance(
             kind: String,
             chosen: SourceBlock,
             context: ExplainSectionContext?,
             question: String?,
             history: List<FollowUpTurn>,
+            stanceRequest: ExplainStanceRequest?,
             requestId: String,
         ): ExplainResult {
             selectionCalls += Triple(kind, chosen, question)

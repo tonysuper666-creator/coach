@@ -2206,6 +2206,7 @@ internal fun TextbookReader(
                 val res = CollectionQaEngine.ask(
                     library = library,
                     collectionId = col.id,
+                    useBookStances = false,
                     question = q,
                     currentBookId = book.id,
                     remoteAsk = { payload ->

@@ -1441,10 +1441,25 @@ function Ensure-CompanionDrawerOpen(
     }
     [pscustomobject]@{ Tab = $tab; Lines = $lines }
 }
+function Get-Step5DrawerLines($lines, [int]$winW, [int]$winH) {
+    $header = Find-CompanionTabLabel $lines '讲解' 18 $winW $winH
+    $minY = $winH * 0.20
+    $minX = if ($winW -ge 1000) { $winW * 0.5 } else { 0 }
+    # A 900dp window at 150% spans 1350 pixels and still has a bottom sheet.
+    if ($header -and $header.Y -ge $winH * 0.30) {
+        $minY = $header.Y2
+        $minX = 0
+    }
+    foreach ($line in $lines) {
+        $box = Get-LineBox $line
+        if ($box.X1 -ge $minX -and $box.Y -gt $minY) { $line }
+    }
+}
+
 # 只认抽屉模块条上与「自测」同排的「要点」（沿用 Find-Step6ModuleStrip 的纯模块词识别，兼容 OCR 粘连如「自测推导」「练习习题」），不能点击正文或顶栏中的同名文字。
 function Find-Step5KeyPointTab($lines, [int]$winW, [int]$winH) {
     $keys = @(); $tests = @()
-    foreach ($line in @($lines)) {
+    foreach ($line in (Get-Step5DrawerLines $lines $winW $winH)) {
         $t = ([string]$line.Text -replace '\s', '')
         if (-not $t -or $t -notmatch '^(?:要点|自测|推导|练习|习题)+$') { continue }
         $box = Get-LineBox $line
@@ -1461,8 +1476,7 @@ function Find-Step5KeyPointTab($lines, [int]$winW, [int]$winH) {
                 $sx2 = [int]($p.X1 + $span * ($idx + $word.Length) / $t.Length)
                 $p = [pscustomobject]@{ X = [int](($sx1 + $sx2) / 2); Y = $p.Y; X1 = $sx1; X2 = $sx2; Y1 = $p.Y1; Y2 = $p.Y2 }
             }
-            if ($winW -ge 1000 -and $p.X -lt ($winW * 0.5)) { continue }
-            if ($p.Y -lt ($winH * 0.20) -or $p.Y -gt ($winH * 0.90)) { continue }
+            if ($p.Y -gt ($winH * 0.90)) { continue }
             if ($word -eq '要点') { $keys += $p } else { $tests += $p }
         }
     }
@@ -1475,26 +1489,22 @@ function Find-Step5KeyPointTab($lines, [int]$winW, [int]$winH) {
     return $null
 }
 function Test-Step5KeyPointView($lines, [int]$winW, [int]$winH) {
-    foreach ($line in @($lines)) {
-        $b = Get-LineBox $line
-        if ($winW -ge 1000 -and $b.X1 -lt ($winW * 0.5)) { continue }
-        if ($b.Y -lt ($winH * 0.20)) { continue }
+    foreach ($line in (Get-Step5DrawerLines $lines $winW $winH)) {
         $t = ([string]$line.Text -replace '\s', '')
         if ($t -match '^讲的是[:：]?第\d+[页頁贞貞虫]|^本章要点[·:：．]|^正在讲解这一页|^正在按节整理|^本章暂无提取要点|^当前页暂未归入正文小节|^登录后可使用本章伴读|^伴读整理已在设置中关闭|^讲解服务.*连不上|^本章伴读.*连不上') { return $true }
     }
     return $false
 }
 function Find-Step5ChapterPoint($lines, [int]$winW, [int]$winH) {
-    $head = @($lines | Where-Object {
-        $b = Get-LineBox $_
-        ($winW -lt 1000 -or $b.X1 -ge ($winW * 0.5)) -and $b.Y -ge ($winH * 0.20) -and
-            (($_.Text -replace '\s', '') -match '^本章要点[·:：．]')
+    $drawer = @(Get-Step5DrawerLines $lines $winW $winH)
+    $head = @($drawer | Where-Object {
+        ($_.Text -replace '\s', '') -match '^本章要点[·:：．]'
     } | Select-Object -First 1)
     if (-not $head.Count) { return $null }
     $headY = (Get-LineBox $head[0]).Y
-    return ($lines | Where-Object {
+    return ($drawer | Where-Object {
         $b = Get-LineBox $_
-        ($winW -lt 1000 -or $b.X1 -ge ($winW * 0.5)) -and $b.Y -gt $headY -and
+        $b.Y -gt $headY -and
             (($_.Text -replace '\s', '') -match '^(?:核心[问同]题|\d+[.、．]\S+)')
     } | Select-Object -First 1)
 }

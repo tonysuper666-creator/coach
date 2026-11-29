@@ -576,4 +576,100 @@ class CollectionQaServiceTest {
         val terms = result["terms"]!!.jsonArray.map { it.jsonPrimitive.content }
         assertEquals(listOf("vaccine", "hesitancy", "perceived risk"), terms)
     }
+
+    @Test
+    fun expandQueryStreamingBridgeRoutesOwnerToCollectionQaExpandHaikuAndFriendToReaderSelectionHaiku() = runBlocking(Dispatchers.IO) {
+        val dir = Files.createTempDirectory("coach-collection-qa-expand-bridge-")
+        val seen = java.util.concurrent.CopyOnWriteArrayList<Pair<Map<String, String>, kotlinx.serialization.json.JsonObject>>()
+        val queue = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, Boolean>>()
+        val http = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/v1/chat/completions") { ex ->
+                val headers = ex.requestHeaders.mapKeys { it.key.lowercase() }.mapValues { it.value.first() }
+                val body = LedgerJson.parseToJsonElement(ex.requestBody.readBytes().decodeToString()).jsonObject
+                seen += headers to body
+                val (servedBy, fallback) = queue.poll() ?: (BridgeClient.HAIKU to false)
+                val sse = buildString {
+                    append("data: ")
+                    append(buildJsonObject {
+                        put("model", servedBy)
+                        put("choices", buildJsonArray {
+                            add(buildJsonObject {
+                                put("index", 0)
+                                put("delta", buildJsonObject {
+                                    put("content", """{"terms":["adverse selection","pooled insurance"]}""")
+                                })
+                            })
+                        })
+                    })
+                    append("\n\ndata: ")
+                    append(buildJsonObject {
+                        put("choices", buildJsonArray {})
+                        put("model", servedBy)
+                        put("x_coach", buildJsonObject {
+                            put("status", "complete")
+                            put("finish_reason", "stop")
+                            put("served_by", servedBy)
+                            put("fallback", fallback)
+                            put("physical_calls", 1)
+                            put("request_id", "rid-expand")
+                            put("queue_ms", 1)
+                            put("ttft_ms", 120)
+                            put("elapsed_ms", 240)
+                        })
+                    })
+                    append("\n\ndata: [DONE]\n\n")
+                }.toByteArray()
+                ex.responseHeaders.add("Content-Type", "text/event-stream")
+                ex.sendResponseHeaders(200, 0)
+                ex.responseBody.use { it.write(sse) }
+            }
+            start()
+        }
+        try {
+            val ledger = BookTokenLedger(dir.resolve("companion"))
+            val bridge = BridgeClient(BridgeConfig("http://127.0.0.1:${http.address.port}", testTraffic = true))
+            val service = CollectionQaService(HaikuStreamingCollectionQaTransport(bridge), ledger)
+            val request = buildJsonObject {
+                put("mode", "expand_query")
+                put("collectionId", "lib-expand-1")
+                put("question", "什么是保险合同里的逆向选择？")
+                put("bookTitles", buildJsonArray { add(JsonPrimitive("Health Economics")) })
+            }
+
+            // 1. Owner call sends COLLECTION_QA_EXPAND + claude-haiku-5-5 + minimal effort, records in BookTokenLedger
+            queue += BridgeClient.HAIKU to false
+            val ownerRes = service.ask(request)
+            assertEquals(listOf("adverse selection", "pooled insurance"), ownerRes["terms"]!!.jsonArray.map { it.jsonPrimitive.content })
+            val (ownerHeaders, ownerBody) = seen[0]
+            assertEquals("COLLECTION_QA_EXPAND", ownerHeaders["x-coach-task"])
+            assertEquals("minimal", ownerHeaders["x-coach-effort"])
+            assertNull(ownerHeaders["x-coach-friend"])
+            assertEquals(BridgeClient.HAIKU, ownerBody["model"]!!.jsonPrimitive.content)
+            assertTrue(ownerBody["stream"]!!.jsonPrimitive.boolean)
+            assertEquals(256, ownerBody["max_tokens"]!!.jsonPrimitive.int)
+            assertEquals(1, ledger.bookSummary("collection:lib-expand-1").calls)
+
+            // 2. Owner call also accepts cross-vendor fallback (gpt-6.2-sol) when Anthropic is unavailable
+            queue += BridgeClient.GPT_62_SOL to true
+            val fbRes = service.ask(request)
+            assertEquals(listOf("adverse selection", "pooled insurance"), fbRes["terms"]!!.jsonArray.map { it.jsonPrimitive.content })
+            assertEquals(2, ledger.bookSummary("collection:lib-expand-1").calls)
+
+            // 3. Friend call sends READER_SELECTION + claude-haiku-5-5 + minimal effort + hashed friend headers, 0 owner ledger rows
+            queue += BridgeClient.HAIKU to false
+            val friendRes = service.ask(request, friend = "甲", device = "friend-pc")
+            assertEquals(listOf("adverse selection", "pooled insurance"), friendRes["terms"]!!.jsonArray.map { it.jsonPrimitive.content })
+            val (friendHeaders, friendBody) = seen[2]
+            assertEquals("READER_SELECTION", friendHeaders["x-coach-task"])
+            assertEquals("minimal", friendHeaders["x-coach-effort"])
+            assertEquals(friendId("甲"), friendHeaders["x-coach-friend"])
+            assertEquals("friend-pc", friendHeaders["x-coach-friend-device"])
+            assertEquals(BridgeClient.HAIKU, friendBody["model"]!!.jsonPrimitive.content)
+            assertTrue(friendBody["stream"]!!.jsonPrimitive.boolean)
+            assertEquals(2, ledger.bookSummary("collection:lib-expand-1").calls)
+        } finally {
+            http.stop(0)
+            dir.toFile().deleteRecursively()
+        }
+    }
 }

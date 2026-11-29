@@ -22,7 +22,7 @@ CONFIG = json.loads(Path(__file__).with_name("model_routes.json").read_text())
 ENDPOINTS = {"anthropic": "https://api.anthropic.com/v1/messages", "openai": "https://api.openai.com/v1/responses"}
 INTERACTIVE_TASKS = frozenset({
     "TEACH", "READER_SELECTION", "SOURCE_LOOKUP", "PREPARE_TEACH",
-    "COLLECTION_QA", "STUDY_MODE_STREAM", "practice_grade", "practice_diagnose",
+    "COLLECTION_QA", "COLLECTION_QA_EXPAND", "STUDY_MODE_STREAM", "practice_grade", "practice_diagnose",
     "course_essay_note", "course_essay_check",
     "course_vision_ocr",
 })

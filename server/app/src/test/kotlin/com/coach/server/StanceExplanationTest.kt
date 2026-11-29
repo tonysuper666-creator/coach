@@ -1540,10 +1540,60 @@ class StanceExplanationTest {
     }
 
     /**
+     * TON-2016 收口规则（合成文本）：复核说「部分」且要补后句、服务端补不了引（已到原文末尾）的句子直接丢掉，
+     * 同题其他句子照留；「部分」且 `need=none` 的照旧保留并计作「部分」，不在丢弃之列。
+     */
+    @Test
+    fun stanceSemanticVerifyDropsUnexpandableNeedButKeepsOtherSentences() = runBlocking {
+        val bookHash = "4".repeat(64)
+        val first = "The apprentice proposed to his elder brother a weekly meal allowance."
+        val second = "He quickly agreed to it, and the apprentice saved half of the stipend."
+        val last = "With the money he bought books and read them at night."
+        val pages = listOf(SourcePage("$bookHash:p9:100", 9, "$first $second $last"))
+        Harness(enableSemanticVerify = true).use { h ->
+            val gen = """
+                {"paragraphs":[{"layer":"book","sentences":[
+                  {"text":"学徒向兄长提出每周发一笔伙食费。","anchors":["S1"],"quote":"The apprentice proposed to his elder brother a weekly meal allowance"},
+                  {"text":"兄长很快同意了，学徒省下了一半费用。","anchors":["S1"],"quote":"He quickly agreed to it"},
+                  {"text":"他用省下的钱买书并在夜里读。","anchors":["S1"],"quote":"With the money he bought books and read them at night"}
+                ]}],"boundary":null}
+            """.trimIndent()
+            val verify = """{"verdicts":[{"index":1,"verdict":"一致","need":"none"},{"index":2,"verdict":"部分","need":"none"},{"index":3,"verdict":"部分","need":"next"}]}"""
+            h.stub.stream(1, gen, StubTutor.terminal("complete"), StubTutor.DONE)
+            h.stub.completion(verify)
+            val reply = h.reader.explain(
+                device = "d",
+                course = "library",
+                input = json("requestId" to "cc2016d", "kind" to "ask", "question" to "他怎么省钱的？", "stance" to "life"),
+                quote = "He quickly agreed to it",
+                pages = pages,
+                scope = VisibleScope.learner(),
+            )
+            assertEquals(2, h.stub.requests, "丢句不得增加额外模型调用")
+            val sents = reply.getValue("layers").jsonArray.single().jsonObject.getValue("sentences").jsonArray
+            assertEquals(2, sents.size, "只丢补不了引的那一句，同题其他句子照留")
+            assertEquals(first, sents[0].jsonObject.getValue("citations").jsonArray.single().jsonObject.str("quote"))
+            assertEquals(second, sents[1].jsonObject.getValue("citations").jsonArray.single().jsonObject.str("quote"))
+            assertFalse(last in reply.getValue("layers").toString(), "丢掉的句子不得留在回答里")
+            assertEquals(JsonNull, reply.getValue("noBookNotice"), "还有「本书」句时不出兜底句")
+            val gate = reply.getValue("gate").jsonObject
+            assertEquals(1, gate.getValue("droppedSentences").jsonPrimitive.int)
+            assertEquals(1, gate.getValue("partialSentences").jsonPrimitive.int, "need=none 的「部分」照旧保留")
+            assertEquals(
+                listOf(
+                    "COACH stance.verify stance=life verdict=PARTIAL anchors=S1",
+                    "COACH stance.verify stance=life verdict=PARTIAL_UNEXPANDED_NEXT_DROP anchors=S1",
+                ),
+                h.verifyLogs,
+            )
+        }
+    }
+
+    /**
      * TON-2016 单测（合成文本）：
      * 1. 指代在前句（need=prev）：不加模型调用，服务端自动将前一句补进 citations 一起高亮并计作「一致」；
      * 2. 细节在后句截断（need=next）：超 400 字符截断句自动补入截断点之后的续文并计作「一致」，含对白语气词；
-     * 3. 跨页句（need=prev）：原文块不带页长、确认不了前页块到了页尾，不跨页补引，只引本页并保留「部分」；
+     * 3. 跨页句（need=prev）：原文块不带页长、确认不了前页块到了页尾，不跨页补引；按收口规则这句直接丢掉，整题丢空落到兜底句；
      * 4. 相邻句超出阅读进度（fiction + effectiveReadThroughPage / strictSinglePageOnly）：绝不补引，保持「部分」且不泄露越界页内容；
      * 5. 古籍篇章序数与常见文言转述词不再误拦，同时保持无关句与无根据事实数字照旧拦截。
      */
@@ -1638,7 +1688,7 @@ class StanceExplanationTest {
             }
         }
 
-        // 3. 跨页句（need=prev）：不跨页补引，只引第 6 页并保留「部分」
+        // 3. 跨页句（need=prev）：不跨页补引；收口规则下补不了引的句子丢掉，整题无「本书」句时给兜底句
         run {
             val p5Prefix = "The treatise teaches that harmony pervades every hall. "
             val p5Tail = "It explains that THE LANTERN (the central flame behind all outer forms and, in"
@@ -1672,14 +1722,13 @@ class StanceExplanationTest {
                     scope = VisibleScope.learner(),
                 )
                 assertEquals(2, h.stub.requests)
-                val cites = reply.getValue("layers").jsonArray.single().jsonObject
-                    .getValue("sentences").jsonArray.single().jsonObject
-                    .getValue("citations").jsonArray
-                assertEquals(1, cites.size, "跨页 need=prev 不得补引前页")
-                assertEquals(6, cites.single().jsonObject.getValue("pdfPage").jsonPrimitive.int)
-                assertEquals(p6Head, cites.single().jsonObject.str("quote"))
-                assertEquals(1, reply.getValue("gate").jsonObject.getValue("partialSentences").jsonPrimitive.int, "补不了引照旧算「部分」")
-                assertEquals(listOf("COACH stance.verify stance=esoteric verdict=PARTIAL anchors=S2"), h.verifyLogs)
+                assertFalse(p5Tail in reply.toString(), "跨页 need=prev 不得补引前页")
+                assertTrue(reply.getValue("layers").jsonArray.none { it.jsonObject.str("layer") == "book" }, "补不了引的句子按收口规则丢掉")
+                assertEquals(BookStanceCopy.noBookFallback(setOf(BookStanceGuard.ESOTERIC)), reply.str("noBookNotice"), "整题丢空落到兜底句")
+                val gate = reply.getValue("gate").jsonObject
+                assertEquals(0, gate.getValue("partialSentences").jsonPrimitive.int)
+                assertEquals(1, gate.getValue("droppedSentences").jsonPrimitive.int)
+                assertEquals(listOf("COACH stance.verify stance=esoteric verdict=PARTIAL_UNEXPANDED_PREV_DROP anchors=S2"), h.verifyLogs)
             }
         }
 

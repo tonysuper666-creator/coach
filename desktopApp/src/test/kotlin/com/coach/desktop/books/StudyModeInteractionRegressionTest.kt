@@ -13,6 +13,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -224,6 +225,8 @@ class StudyModeInteractionRegressionTest {
                 waitUntil(timeoutMillis = 5_000) { "page" in calls && "load" in calls }
                 assertTrue("mode" !in calls, "BOOK_MAP must not auto-spend streaming mode quota: $calls")
                 onNodeWithTag("book-map-v2-generate").assertExists()
+                // "page" is recorded when the request starts; the error text is composed after it fails.
+                waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("page-explanation-error").fetchSemanticsNodes().isNotEmpty() }
                 onNodeWithTag("page-explanation-error").assertTextContains("段落位置无法核对", substring = true)
                 pref = pref.copy(mode = BookStudyMode.DIAGNOSTIC_SKIP)
                 waitUntil(timeoutMillis = 5_000) { "mode" in calls }

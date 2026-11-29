@@ -5,6 +5,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.v2.runSkikoComposeUiTest
 import androidx.compose.ui.unit.Density
 import com.coach.desktop.WindowsTextbookHost
 import kotlinx.coroutines.runBlocking
@@ -104,6 +105,7 @@ class BookInBookSearchTest {
                 val expectedOffset = page5.text.indexOf("Copper Bridge resonance")
                 assertTrue(expectedOffset >= 0, "第 5 页应包含目标原句")
 
+                // v2 (StandardTestDispatcher): effects are queued like in the real window instead of running inside applyChanges.
                 runSkikoComposeUiTest(size = Size(1440f, 960f), density = Density(1f)) {
                     setContent { WindowsTextbookHost(controller) { null } }
                     waitUntil(timeoutMillis = 10_000) { controller.state.value.screen == BookScreen.READER }

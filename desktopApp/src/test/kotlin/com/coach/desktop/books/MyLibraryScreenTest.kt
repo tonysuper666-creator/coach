@@ -213,7 +213,7 @@ class MyLibraryScreenTest {
                         it,
                         """
                         # Book I
-                        From my grandfather Verus I learned good morals and the government of my temper.
+                        Each morning I remind myself to stay patient with the people I will meet today.
                         ${"\u000c"}
                         # Colophon
                         Meditations by Marcus Aurelius. Translated into English by George Long.

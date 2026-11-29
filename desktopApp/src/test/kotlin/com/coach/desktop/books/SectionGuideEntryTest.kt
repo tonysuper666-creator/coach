@@ -16,7 +16,13 @@ class SectionGuideEntryTest {
         assertFalse(isHeaderLikeBlock(block("Tidal levels at the northern pier rose 4 cm per decade (doi:10.0000/example.2), twice the regional mean.")))
         assertFalse(isHeaderLikeBlock(block("Earlier gauges (https://doi.org/10.0000/example.3) showed the same seasonal swing in every survey year.")))
         assertFalse(isHeaderLikeBlock(block("北码头潮位每十年上升四厘米（doi:10.0000/example.4），是区域平均值的两倍。")))
+        assertFalse(isHeaderLikeBlock(block("Mortality (doi:10.1000/example) fell by 50%.")))
+        assertFalse(isHeaderLikeBlock(block("该研究（https://doi.org/10.1000/example）发现干预组患者的死亡率降低了一半，且组间差异具有统计学意义。")))
+        assertFalse(isHeaderLikeBlock(block("Data are available at https://doi.org/10.1000/example.6")))
         assertTrue(isHeaderLikeBlock(block("Archive Example https://doi.org/10.0000/EXAMPLE/")))
+        assertTrue(isHeaderLikeBlock(block("JOURNAL ONE https://doi.org/10.0000/journal.example.7")))
+        assertTrue(isHeaderLikeBlock(block("DOI: 10.0000/example.8")))
+        assertTrue(isHeaderLikeBlock(block("来源：https://doi.org/10.0000/example.9")))
         assertTrue(isHeaderLikeBlock(block("https://doi.org/10.0000/example.5")))
     }
 

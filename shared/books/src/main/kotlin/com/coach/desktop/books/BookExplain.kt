@@ -1103,21 +1103,20 @@ internal fun V7Field(value: String, onValueChange: (String) -> Unit, label: Stri
     }
 }
 
-private val linkToken = Regex("""(?i)https?://\S+|\bdoi\.org/\S*|\bdoi:\s*10\.\S+|\b10\.\d{4,9}/\S+""")
-private val latinWord = Regex("""\p{IsLatin}{2,}""")
-private val hanChar = Regex("""\p{IsHan}""")
+// A link token is ASCII only, so a full-width bracket or the Chinese text after it never becomes part of the link.
+private const val LINK = """(?:https?://[\x21-\x7E]+|(?:[Dd][Oo][Ii]:\s*)?10\.\d{4,9}/[\x21-\x7E]+|[Dd][Oo][Ii]\.org/[\x21-\x7E]+)"""
+// A source label: one to five title-cased words ("PLOS ONE", "Archive Example"), or a short Chinese label with a colon.
+private const val SOURCE_LABEL = """(?:\p{Lu}[\p{L}\p{N}&.'-]*(?:\s+\p{Lu}[\p{L}\p{N}&.'-]*){0,4}\s*[|:：·–—-]?|\p{IsHan}{1,8}\s*[:：])"""
+private val linkOnlyLine = Regex("""^(?:$SOURCE_LABEL\s*)?$LINK$""")
 
 /**
  * A short block that is a running header, page counter, funding/ethics note, or a link standing on its own line
- * (a label plus a DOI or URL) is not something the section guide may quote. A claim that cites a DOI
- * mid-sentence keeps a sentence once the link is taken out, so it stays.
+ * (the whole line is a link, or a source label followed by one) is not something the section guide may quote.
+ * Any other block that carries a link is a sentence citing it, and stays.
  */
 internal fun isHeaderLikeBlock(block: SourceBlock): Boolean {
     if (block.heading) return false
     val text = block.text.trim()
     if (text.length > 160) return false
-    if (LiteratureScaffoldNoise.rejectsSentence(text)) return true
-    if (!linkToken.containsMatchIn(text)) return false
-    val rest = linkToken.replace(text, " ")
-    return latinWord.findAll(rest).count() + hanChar.findAll(rest).count() / 2 < 6
+    return LiteratureScaffoldNoise.rejectsSentence(text) || linkOnlyLine.matches(text)
 }

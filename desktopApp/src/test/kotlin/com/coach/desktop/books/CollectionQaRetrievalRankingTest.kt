@@ -78,7 +78,7 @@ class CollectionQaRetrievalRankingTest {
         val scenePages = mapOf(
             "pride-and-prejudice" to listOf(10..11, 12..13),
             "moby-dick" to listOf(11..13, 15..17),
-            "sherlock-holmes-adventures" to listOf(3..3, 14..15),
+            "sherlock-holmes-adventures" to listOf(2..2, 13..13),
         )
         val root = Files.createTempDirectory("coach-qa-mixed-shelf-")
         try {
@@ -119,6 +119,19 @@ class CollectionQaRetrievalRankingTest {
                 )
             }
             assertTrue(missedScenes.isEmpty(), missedScenes.joinToString("\n"))
+            val sherlock = books.getValue("sherlock-holmes-adventures")
+            assertCitationHighlightsSentence(
+                lib, collection, sherlock,
+                question = questions.getValue("sherlock-holmes-adventures")[0],
+                expectedPage = 2,
+                quoteAnchor = "It was not that he felt any emotion akin to love for Irene Adler.",
+            )
+            assertCitationHighlightsSentence(
+                lib, collection, sherlock,
+                question = questions.getValue("sherlock-holmes-adventures")[1],
+                expectedPage = 13,
+                quoteAnchor = "Pray tell me in what way I can reward you.",
+            )
         } finally {
             root.toFile().deleteRecursively()
         }
@@ -248,8 +261,54 @@ class CollectionQaRetrievalRankingTest {
         }
     }
 
+    private suspend fun assertCitationHighlightsSentence(
+        lib: TextbookLibrary,
+        collectionId: String,
+        book: Textbook,
+        question: String,
+        expectedPage: Int,
+        quoteAnchor: String,
+    ) {
+        val turn = CollectionQaEngine.ask(
+            library = lib,
+            collectionId = collectionId,
+            question = question,
+            currentBookId = book.id,
+            remoteAsk = { _ ->
+                CourseServerCallResult(
+                    body = buildJsonObject {
+                        put("sentences", buildJsonArray {
+                            add(buildJsonObject {
+                                put("claim", "Verified claim.")
+                                put("blockId", "B1")
+                                put("quoteAnchor", quoteAnchor)
+                            })
+                        })
+                        put("hasMaterialConflict", false)
+                        put("conflictSummaryZh", "")
+                    },
+                    error = null,
+                )
+            },
+        ).getOrThrow()
+        assertEquals(1, turn.sentences.size, "Expected 1 verified sentence for '$question'")
+        val cite = turn.sentences.first().citation
+        assertEquals(book.id, cite.bookId)
+        assertEquals(expectedPage, cite.page)
+        val pageObj = book.page(expectedPage)!!
+        assertTrue(cite.startUtf16 in 0 until cite.endUtf16, "Expected non-empty highlight span for '$question'")
+        val rawSlice = pageObj.text.substring(cite.startUtf16, cite.endUtf16)
+        assertEquals(SentenceCitationGate.normalizeText(cite.quoteAnchor), SentenceCitationGate.normalizeText(rawSlice))
+        val passage = SentenceCitationGate.locatePassageInPage(book.id, pageObj, cite.quoteAnchor)
+        assertTrue(
+            passage != null && passage.page == expectedPage &&
+                passage.start == cite.startUtf16 && passage.end == cite.endUtf16 &&
+                passage.text == rawSlice,
+        )
+    }
+
     @Test
-    fun realCorpusThreeClassicsHitDirectEvidencePages() {
+    fun realCorpusThreeClassicsHitDirectEvidencePages() = runBlocking {
         val envDir = System.getProperty("coach.corpus.dir") ?: System.getenv("COACH_CORPUS_DIR")
         val corpusRoot = if (envDir != null) {
             Path.of(envDir)
@@ -275,25 +334,31 @@ class CollectionQaRetrievalRankingTest {
                 return bundle.blocks.first()
             }
 
-            // 1. The Prince: p.64 (not p.20)
+            // 1. The Prince: p.63 (not p.19; cover wrapper page excluded since TON-1969)
             for (q in listOf("How to judge a prince from his choice of ministers?", "如何从选任大臣判断君主")) {
                 val top = topHit(q)
                 assertEquals(prince.id, top.bookId, "Top book for '$q' was ${top.shortLabel} p.${top.page}")
-                assertEquals(64, top.page, "Expected The Prince p.64 for '$q', got p.${top.page}")
+                assertEquals(63, top.page, "Expected The Prince p.63 for '$q', got p.${top.page}")
             }
+            assertCitationHighlightsSentence(
+                lib, CollectionQaVirtualCollections.READ_LIBRARY_ID, prince,
+                question = "How to judge a prince from his choice of ministers?",
+                expectedPage = 63,
+                quoteAnchor = "The choice of servants is of no little importance to a prince",
+            )
 
-            // 2. Leviathan: p.79 (not p.95)
+            // 2. Leviathan: p.78 (not p.94)
             for (q in listOf("What is the difference between covenant and contract?", "契约与合同的区别")) {
                 val top = topHit(q)
                 assertEquals(leviathan.id, top.bookId, "Top book for '$q' was ${top.shortLabel} p.${top.page}")
-                assertEquals(79, top.page, "Expected Leviathan p.79 for '$q', got p.${top.page}")
+                assertEquals(78, top.page, "Expected Leviathan p.78 for '$q', got p.${top.page}")
             }
 
-            // 3. Plato's Republic: p.208 (not p.165)
+            // 3. Plato's Republic: p.207 (not p.164)
             for (q in listOf("justice in the city and each doing their own work", "城邦正义与各司其职")) {
                 val top = topHit(q)
                 assertEquals(republic.id, top.bookId, "Top book for '$q' was ${top.shortLabel} p.${top.page}")
-                assertEquals(208, top.page, "Expected Plato's Republic p.208 for '$q', got p.${top.page}")
+                assertEquals(207, top.page, "Expected Plato's Republic p.207 for '$q', got p.${top.page}")
             }
 
             // 4. Out-of-book Chinese refusal

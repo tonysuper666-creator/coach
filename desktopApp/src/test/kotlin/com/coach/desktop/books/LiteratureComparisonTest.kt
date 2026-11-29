@@ -1,6 +1,8 @@
 package com.coach.desktop.books
 
 import java.nio.file.Files
+import java.time.Instant
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -12,6 +14,7 @@ import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -220,6 +223,282 @@ class LiteratureComparisonTest {
         } finally {
             root.toFile().deleteRecursively()
         }
+    }
+
+    @Test fun legacyTableMigratesAndPreservesExistingComparison() {
+        val root = Files.createTempDirectory("cmp-legacy-")
+        try {
+            val library = TextbookLibrary(root.resolve("library"), lazyPdfExtras = false, todayCardEnabled = false)
+            val imported = (1..3).map { library.importBook(LiteratureGuideFixture.pdf(root, it)) }
+            val books = imported.map { library.literatureBook(it.id) }
+            val ids = books.map { it.id }
+            val course = library.withCourseDatabase { db ->
+                CourseStore.createCourse(db, "旧表迁移", CourseExamProfile(), ids).first
+            }
+            val table = requireNotNull(
+                LiteratureComparisonInput(books).verify(comparisonReply(LiteratureComparisonInput(books).request(), outlineCount = 3), pageOcr).table,
+            ).editClaim(books[0].id, "旧版表里的手改主张。")
+            val digest = LiteratureComparisonStore.digest(ids)
+            library.withCourseDatabase { db ->
+                db.createStatement().use { sql ->
+                    sql.executeUpdate(
+                        """CREATE TABLE literature_comparisons(
+                        course TEXT NOT NULL,
+                        digest TEXT NOT NULL,
+                        books TEXT NOT NULL,
+                        result TEXT,
+                        last_opened INTEGER NOT NULL,
+                        PRIMARY KEY(course, digest))""",
+                    )
+                }
+                db.prepareStatement(
+                    "INSERT INTO literature_comparisons(course, digest, books, result, last_opened) VALUES(?,?,?,?,?)",
+                ).use { sql ->
+                    sql.setString(1, course)
+                    sql.setString(2, digest)
+                    sql.setString(3, JsonArray(ids.map(::JsonPrimitive)).toString())
+                    sql.setString(4, LiteratureComparisonInput.toStoredJson(table).toString())
+                    sql.setLong(5, 1_700_000_000_000L)
+                    sql.executeUpdate()
+                }
+            }
+            val loaded = library.withCourseDatabase { LiteratureComparisonStore.load(it, course, digest) }
+            assertNotNull(loaded)
+            assertFalse(loaded.edited)
+            assertNull(loaded.candidate)
+            assertNull(loaded.previousEdited)
+            val restored = requireNotNull(LiteratureComparisonInput.restore(requireNotNull(loaded.stored), books))
+            assertEquals("旧版表里的手改主张。", restored.rows[0].claim.text)
+            val cols = library.withCourseDatabase { BookSchemaMigration.tableColumns(it, "literature_comparisons") }
+            assertTrue("edited" in cols && "candidate" in cols && "previous_edited" in cols)
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun editedDraftPreservedOnRegenerateAdoptRestoreAndLibraryExport() {
+        val root = Files.createTempDirectory("cmp-draft-cycle-")
+        val vault = Files.createTempDirectory("cmp-vault-")
+        try {
+            val library = TextbookLibrary(root.resolve("library"), lazyPdfExtras = false, todayCardEnabled = false)
+            val imported = (1..3).map { library.importBook(LiteratureGuideFixture.pdf(root, it)) }
+            val books = imported.map { library.literatureBook(it.id) }
+            val ids = books.map { it.id }
+            val digest = LiteratureComparisonStore.digest(ids)
+            val course = library.withCourseDatabase { db ->
+                CourseStore.createCourse(db, "手改保留", CourseExamProfile(), ids).first
+            }
+            val input = LiteratureComparisonInput(books)
+            val g1 = requireNotNull(input.verify(comparisonReply(input.request(), outlineCount = 3), pageOcr).table)
+            library.withCourseDatabase { LiteratureComparisonStore.saveGenerated(it, course, ids, g1) }
+
+            val e1 = g1
+                .editClaim(books[0].id, "手改第一篇主张保留稿")
+                .editMethod(books[1].id, "手改第二篇方法保留稿")
+                .editThesis(0, "手改综述论点一保留稿")
+                .editThesis(1, "手改综述论点二保留稿")
+            library.withCourseDatabase { LiteratureComparisonStore.saveEdited(it, course, ids, e1) }
+
+            val g2 = requireNotNull(
+                input.verify(
+                    comparisonReply(input.request(), outlineCount = 3)
+                        .withTextOverrides(claimText = "新候选稿主张标记XYZ", thesisPrefix = "新候选论点XYZ"),
+                    pageOcr,
+                ).table,
+            )
+            library.withCourseDatabase { LiteratureComparisonStore.saveCandidate(it, course, ids, g2) }
+
+            val afterRegen = requireNotNull(library.withCourseDatabase { LiteratureComparisonStore.load(it, course, digest) })
+            assertTrue(afterRegen.edited)
+            assertNotNull(afterRegen.candidate)
+            assertNull(afterRegen.previousEdited)
+            val activeE1 = requireNotNull(LiteratureComparisonInput.restore(requireNotNull(afterRegen.stored), books))
+            assertEquals("手改第一篇主张保留稿", activeE1.rows[0].claim.text)
+            assertEquals("手改第二篇方法保留稿", activeE1.rows[1].method.text)
+            assertEquals("手改综述论点一保留稿", activeE1.outline[0].thesis)
+            assertEquals("手改综述论点二保留稿", activeE1.outline[1].thesis)
+
+            openLibraryCorpus(library.directory).use { conn ->
+                syncLibraryCorpus(conn)
+                assertEquals(1, searchLibrary(conn, LibraryQuery(text = "手改第一篇主张保留稿")).size)
+                assertEquals(1, searchLibrary(conn, LibraryQuery(text = "手改第二篇方法保留稿")).size)
+                assertTrue(searchLibrary(conn, LibraryQuery(text = "手改综述论点一保留稿")).isNotEmpty())
+                assertTrue(searchLibrary(conn, LibraryQuery(text = "新候选稿主张标记XYZ")).isEmpty())
+                exportObsidianVault(vault, listLibraryRecords(conn), listLibraryBooks(conn), Instant.parse("2026-11-29T12:00:00Z"))
+            }
+            val exportedE1 = Files.readString(vault.resolve("文献对比.md"))
+            assertTrue("手改第一篇主张保留稿" in exportedE1)
+            assertTrue("手改第二篇方法保留稿" in exportedE1)
+            assertTrue("手改综述论点一保留稿" in exportedE1)
+            assertTrue("手改综述论点二保留稿" in exportedE1)
+            assertFalse("新候选稿主张标记XYZ" in exportedE1)
+
+            library.withCourseDatabase {
+                LiteratureComparisonStore.adoptCandidate(it, course, ids, e1, previousActiveEdited = true, candidate = g2)
+            }
+            val afterAdopt = requireNotNull(library.withCourseDatabase { LiteratureComparisonStore.load(it, course, digest) })
+            assertFalse(afterAdopt.edited)
+            assertNull(afterAdopt.candidate)
+            assertNotNull(afterAdopt.previousEdited)
+            val activeG2 = requireNotNull(LiteratureComparisonInput.restore(requireNotNull(afterAdopt.stored), books))
+            assertEquals("新候选稿主张标记XYZ", activeG2.rows[0].claim.text)
+
+            openLibraryCorpus(library.directory).use { conn ->
+                syncLibraryCorpus(conn)
+                assertEquals(3, searchLibrary(conn, LibraryQuery(text = "新候选稿主张标记XYZ")).size)
+                assertTrue(searchLibrary(conn, LibraryQuery(text = "手改第一篇主张保留稿")).isEmpty())
+                exportObsidianVault(vault, listLibraryRecords(conn), listLibraryBooks(conn), Instant.parse("2026-11-29T12:05:00Z"))
+            }
+            val exportedG2 = Files.readString(vault.resolve("文献对比.md"))
+            assertTrue("新候选稿主张标记XYZ" in exportedG2)
+            assertFalse("手改第一篇主张保留稿" in exportedG2)
+
+            library.withCourseDatabase {
+                LiteratureComparisonStore.restorePreviousEdited(
+                    db = it,
+                    course = course,
+                    bookIds = ids,
+                    currentActive = g2,
+                    currentActiveEdited = false,
+                    previousEdited = e1,
+                    existingCandidate = null,
+                )
+            }
+            val afterRestore = requireNotNull(library.withCourseDatabase { LiteratureComparisonStore.load(it, course, digest) })
+            assertTrue(afterRestore.edited)
+            assertNotNull(afterRestore.candidate)
+            assertNull(afterRestore.previousEdited)
+            val restoredE1 = requireNotNull(LiteratureComparisonInput.restore(requireNotNull(afterRestore.stored), books))
+            assertEquals("手改第一篇主张保留稿", restoredE1.rows[0].claim.text)
+            assertEquals("手改第二篇方法保留稿", restoredE1.rows[1].method.text)
+            assertEquals("手改综述论点一保留稿", restoredE1.outline[0].thesis)
+            assertEquals("手改综述论点二保留稿", restoredE1.outline[1].thesis)
+            assertNotNull(restoredE1.rows[0].claim.source)
+            assertNotNull(restoredE1.rows[1].method.source)
+            assertNotNull(restoredE1.outline[0].supports.first().source)
+            assertNotNull(restoredE1.outline[1].supports.first().source)
+
+            openLibraryCorpus(library.directory).use { conn ->
+                syncLibraryCorpus(conn)
+                assertEquals(1, searchLibrary(conn, LibraryQuery(text = "手改第一篇主张保留稿")).size)
+                exportObsidianVault(vault, listLibraryRecords(conn), listLibraryBooks(conn), Instant.parse("2026-11-29T12:10:00Z"))
+            }
+            val exportedRestored = Files.readString(vault.resolve("文献对比.md"))
+            assertTrue("手改第一篇主张保留稿" in exportedRestored)
+            assertTrue("手改综述论点二保留稿" in exportedRestored)
+        } finally {
+            root.toFile().deleteRecursively()
+            vault.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun regeneratingUneditedDraftStillKeepsPreviousEditedBackup() {
+        val root = Files.createTempDirectory("cmp-keep-prev-")
+        try {
+            val library = TextbookLibrary(root.resolve("library"), lazyPdfExtras = false, todayCardEnabled = false)
+            val imported = (1..3).map { library.importBook(LiteratureGuideFixture.pdf(root, it)) }
+            val books = imported.map { library.literatureBook(it.id) }
+            val ids = books.map { it.id }
+            val digest = LiteratureComparisonStore.digest(ids)
+            val course = library.withCourseDatabase { db ->
+                CourseStore.createCourse(db, "备份保留", CourseExamProfile(), ids).first
+            }
+            val input = LiteratureComparisonInput(books)
+            val g1 = requireNotNull(input.verify(comparisonReply(input.request(), outlineCount = 3), pageOcr).table)
+            val e1 = g1.editClaim(books[0].id, "早先的手改主张")
+            val g2 = requireNotNull(
+                input.verify(comparisonReply(input.request(), outlineCount = 3).withTextOverrides(claimText = "第二份生成稿"), pageOcr).table,
+            )
+            val g3 = requireNotNull(
+                input.verify(comparisonReply(input.request(), outlineCount = 3).withTextOverrides(claimText = "第三份生成稿"), pageOcr).table,
+            )
+            library.withCourseDatabase {
+                LiteratureComparisonStore.saveEdited(it, course, ids, e1)
+                LiteratureComparisonStore.adoptCandidate(it, course, ids, e1, previousActiveEdited = true, candidate = g2)
+                LiteratureComparisonStore.saveGenerated(it, course, ids, g3)
+            }
+            val loaded = requireNotNull(library.withCourseDatabase { LiteratureComparisonStore.load(it, course, digest) })
+            assertFalse(loaded.edited)
+            assertNull(loaded.candidate)
+            assertNotNull(loaded.previousEdited)
+            assertEquals("第三份生成稿", LiteratureComparisonInput.restore(requireNotNull(loaded.stored), books)?.rows?.first()?.claim?.text)
+            assertEquals("早先的手改主张", LiteratureComparisonInput.restore(requireNotNull(loaded.previousEdited), books)?.rows?.first()?.claim?.text)
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun restoringPreviousEditedAfterEditingAdoptedDraftKeepsBoth() {
+        val root = Files.createTempDirectory("cmp-both-edited-")
+        try {
+            val library = TextbookLibrary(root.resolve("library"), lazyPdfExtras = false, todayCardEnabled = false)
+            val imported = (1..3).map { library.importBook(LiteratureGuideFixture.pdf(root, it)) }
+            val books = imported.map { library.literatureBook(it.id) }
+            val ids = books.map { it.id }
+            val digest = LiteratureComparisonStore.digest(ids)
+            val course = library.withCourseDatabase { db ->
+                CourseStore.createCourse(db, "双份手改", CourseExamProfile(), ids).first
+            }
+            val input = LiteratureComparisonInput(books)
+            val g1 = requireNotNull(input.verify(comparisonReply(input.request(), outlineCount = 3), pageOcr).table)
+            val e1 = g1.editClaim(books[0].id, "第一轮手改主张")
+            val g2 = requireNotNull(
+                input.verify(comparisonReply(input.request(), outlineCount = 3).withTextOverrides(claimText = "第二份生成稿"), pageOcr).table,
+            )
+            val e2 = g2.editClaim(books[0].id, "第二轮手改主张")
+            library.withCourseDatabase {
+                LiteratureComparisonStore.saveEdited(it, course, ids, e1)
+                LiteratureComparisonStore.adoptCandidate(it, course, ids, e1, previousActiveEdited = true, candidate = g2)
+                LiteratureComparisonStore.saveEdited(it, course, ids, e2)
+                LiteratureComparisonStore.restorePreviousEdited(
+                    db = it,
+                    course = course,
+                    bookIds = ids,
+                    currentActive = e2,
+                    currentActiveEdited = true,
+                    previousEdited = e1,
+                    existingCandidate = null,
+                )
+            }
+            val loaded = requireNotNull(library.withCourseDatabase { LiteratureComparisonStore.load(it, course, digest) })
+            assertTrue(loaded.edited)
+            assertEquals("第一轮手改主张", LiteratureComparisonInput.restore(requireNotNull(loaded.stored), books)?.rows?.first()?.claim?.text)
+            assertEquals("第二轮手改主张", LiteratureComparisonInput.restore(requireNotNull(loaded.previousEdited), books)?.rows?.first()?.claim?.text)
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    private fun JsonObject.withTextOverrides(claimText: String, thesisPrefix: String = "新候选论点"): JsonObject = buildJsonObject {
+        put("rows", buildJsonArray {
+            getValue("rows").jsonArray.forEach { elem ->
+                val row = elem.jsonObject
+                add(buildJsonObject {
+                    row.forEach { (k, v) ->
+                        if (k == "claim") {
+                            val claimObj = v.jsonObject
+                            put("claim", buildJsonObject {
+                                put("text", claimText)
+                                put("ref", claimObj.getValue("ref"))
+                            })
+                        } else {
+                            put(k, v)
+                        }
+                    }
+                })
+            }
+        })
+        put("outline", buildJsonArray {
+            getValue("outline").jsonArray.forEachIndexed { idx, elem ->
+                val pt = elem.jsonObject
+                add(buildJsonObject {
+                    pt.forEach { (k, v) ->
+                        if (k == "thesis") put("thesis", "$thesisPrefix ${idx + 1}：新对比结论。")
+                        else put(k, v)
+                    }
+                })
+            }
+        })
     }
 
     private fun withPapers(count: Int, block: (List<Textbook>) -> Unit) {

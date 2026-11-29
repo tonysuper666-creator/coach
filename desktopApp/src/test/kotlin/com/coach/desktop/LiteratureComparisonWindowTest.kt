@@ -30,6 +30,7 @@ import java.awt.GraphicsEnvironment
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicReference
 import javax.swing.SwingUtilities
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -54,6 +55,151 @@ class LiteratureComparisonWindowTest {
     @Test fun comparisonFromThreePdfsLight() = verify(PaperColor.LIGHT, reopen = true)
 
     @Test fun comparisonFromThreePdfsDark() = verify(PaperColor.DARK, reopen = false)
+
+    @Test fun editedDraftPreservedAcrossRegenerateFailReopenAndSwitch() {
+        assumeTrue(!GraphicsEnvironment.isHeadless())
+        val root = Files.createTempDirectory("coach-comparison-draft-window-")
+        val library = TextbookLibrary(root.resolve("library"), lazyPdfExtras = false)
+        val books = (1..3).map { library.importBook(LiteratureGuideFixture.pdf(root, it)) }
+        val ids = books.map { it.id }
+        val course = library.withCourseDatabase { db ->
+            CourseStore.createCourse(db, "文献手改窗口验证", CourseExamProfile(), ids).first
+        }
+        library.withCourseDatabase { db ->
+            db.prepareStatement("UPDATE collection_materials SET week_num=? WHERE collection_id=?").use { sql ->
+                sql.setInt(1, 3)
+                sql.setString(2, course)
+                sql.executeUpdate()
+            }
+        }
+        ReadingSettings(library.directory).choosePaper(PaperColor.LIGHT)
+        ReadingSettings(library.directory).chooseAiExplain(true)
+        val bridge = ComparisonBridge()
+        val mode = AtomicReference("initial")
+        val explainer = object : BookExplainer(library = library) {
+            override suspend fun load() { loaded = true }
+            override suspend fun courseTopicPack(input: kotlinx.serialization.json.JsonObject): CourseServerCallResult {
+                return when (mode.get()) {
+                    "fail" -> CourseServerCallResult(null, "模拟重生成失败")
+                    "candidate" -> {
+                        val base = comparisonReply(input, outlineCount = 4)
+                        val overridden = buildJsonObject {
+                            put("rows", buildJsonArray {
+                                base.getValue("rows").jsonArray.forEach { elem ->
+                                    val row = elem.jsonObject
+                                    add(buildJsonObject {
+                                        row.forEach { (k, v) ->
+                                            if (k == "claim") {
+                                                put("claim", buildJsonObject {
+                                                    put("text", "窗口候选新主张XYZ")
+                                                    put("ref", v.jsonObject.getValue("ref"))
+                                                })
+                                            } else {
+                                                put(k, v)
+                                            }
+                                        }
+                                    })
+                                }
+                            })
+                            put("outline", buildJsonArray {
+                                base.getValue("outline").jsonArray.forEachIndexed { idx, elem ->
+                                    val pt = elem.jsonObject
+                                    add(buildJsonObject {
+                                        pt.forEach { (k, v) ->
+                                            if (k == "thesis") put("thesis", "窗口候选新论点XYZ ${idx + 1}")
+                                            else put(k, v)
+                                        }
+                                    })
+                                }
+                            })
+                        }
+                        CourseServerCallResult(overridden, null)
+                    }
+                    else -> CourseServerCallResult(bridge.service.generate(input, "local", "synthetic", "desktop"), null)
+                }
+            }
+        }
+        val controller = TextbookController(library)
+        val window = openWindow(controller, explainer, "Coach · 文献手改保留")
+        val claim0 = "真窗口手改主张_W1"
+        val method1 = "真窗口手改方法_W2"
+        val thesis0 = "真窗口手改论点_W3"
+        val thesis1 = "真窗口手改论点_W4"
+        try {
+            openComparison(window, controller, course, books.size)
+            click(window, "comparison-week-3")
+            waitFor("generate enabled", window) {
+                node(window, "comparison-generate")?.config?.contains(SemanticsProperties.Disabled) == false
+            }
+            click(window, "comparison-generate")
+            waitFor("comparison table", window, timeoutSeconds = 120) { node(window, "comparison-table") != null }
+
+            setText(window, "comparison-claim-${ids[0]}", claim0)
+            setText(window, "comparison-method-${ids[1]}", method1)
+            setText(window, "comparison-thesis-0", thesis0)
+            setText(window, "comparison-thesis-1", thesis1)
+            waitFor("four edits saved", window) { storedClaim(library, course, ids) == claim0 }
+
+            mode.set("fail")
+            click(window, "comparison-regenerate")
+            waitFor("fail keeps edited draft", window) {
+                node(window, "comparison-regenerate")?.config?.contains(SemanticsProperties.Disabled) == false &&
+                    "已保留当前手改稿" in allText(window)
+            }
+            assertEquals(claim0, fieldText(window, "comparison-claim-${ids[0]}"))
+            assertEquals(method1, fieldText(window, "comparison-method-${ids[1]}"))
+            assertEquals(thesis0, fieldText(window, "comparison-thesis-0"))
+            assertEquals(thesis1, fieldText(window, "comparison-thesis-1"))
+
+            mode.set("candidate")
+            click(window, "comparison-regenerate")
+            waitFor("candidate stored while keeping edited", window) {
+                node(window, "comparison-view-candidate") != null &&
+                    node(window, "comparison-regenerate")?.config?.contains(SemanticsProperties.Disabled) == false
+            }
+            assertEquals(claim0, fieldText(window, "comparison-claim-${ids[0]}"))
+
+            edt { window.dispose() }
+            val secondController = TextbookController(library)
+            val second = openWindow(secondController, explainer, "Coach · 文献手改保留 重开")
+            try {
+                openComparison(second, secondController, course, books.size)
+                waitFor("reopened edited draft with candidate button", second) {
+                    node(second, "comparison-view-candidate") != null &&
+                        fieldText(second, "comparison-claim-${ids[0]}") == claim0
+                }
+                click(second, "comparison-view-candidate")
+                waitFor("candidate preview", second) { node(second, "comparison-candidate-view") != null }
+                click(second, "comparison-adopt-candidate")
+                waitFor("adopted candidate", second) {
+                    node(second, "comparison-restore-edited") != null &&
+                        fieldText(second, "comparison-claim-${ids[0]}") == "窗口候选新主张XYZ"
+                }
+                click(second, "comparison-restore-edited")
+                waitFor("restored edited draft", second) {
+                    node(second, "comparison-view-candidate") != null &&
+                        fieldText(second, "comparison-claim-${ids[0]}") == claim0 &&
+                        fieldText(second, "comparison-method-${ids[1]}") == method1 &&
+                        fieldText(second, "comparison-thesis-0") == thesis0 &&
+                        fieldText(second, "comparison-thesis-1") == thesis1
+                }
+                click(second, "comparison-export")
+                val digest = LiteratureComparisonStore.digest(ids)
+                val exported = library.directory.resolve("literature-comparisons").resolve(digest.take(12) + ".md")
+                waitFor("markdown exported", second) {
+                    node(second, "comparison-markdown") != null && Files.isRegularFile(exported)
+                }
+                val md = Files.readString(exported)
+                assertTrue(claim0 in md && method1 in md && thesis0 in md && thesis1 in md)
+            } finally {
+                edt { second.dispose() }
+            }
+        } finally {
+            bridge.close()
+            edt { runCatching { window.dispose() } }
+            root.toFile().deleteRecursively()
+        }
+    }
 
     private fun verify(paper: PaperColor, reopen: Boolean) {
         assumeTrue(!GraphicsEnvironment.isHeadless())

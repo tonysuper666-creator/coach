@@ -360,7 +360,7 @@ internal object LiteratureMetadata {
         val bodyChapter = if (chapterLabeled == null && workLabeled == null && pageTitleSpecial == null && collection != null) {
             val glyph = if (pdf != null) {
                 largeTypeChapterTitle(pdf, pages, collection, fileWords, pdfAuthor)?.takeUnless { found ->
-                    pdfTitleIsBareWork && !chapterBeatsStoredBook(found, pdfTitle, fileWords, sourceName, pdfAuthor)
+                    pdfTitleIsBareWork && !chapterBeatsStoredBook(found, pdfTitle, fileWords, sourceName, pdfAuthor, page1)
                 }
             } else {
                 null
@@ -815,6 +815,7 @@ internal object LiteratureMetadata {
      * A large chapter replaces a PDF-info title when the file name is that chapter,
      * or the file name is only a chapter number. A matching author line never does.
      * A paper title that already shares more of the file name stays.
+     * A numbered file whose first page prints the PDF title is that paper, as with 003.pdf.
      */
     private fun chapterBeatsStoredBook(
         chapter: String,
@@ -822,15 +823,23 @@ internal object LiteratureMetadata {
         fileWords: Set<String>,
         sourceName: String?,
         pdfAuthor: String?,
+        page1: String,
     ): Boolean {
         if (pdfTitle == null || sameSignature(chapter, pdfAuthor)) return false
         if (filenameIsTheChapter(chapter, fileWords)) return true
-        if (numberedChapterFile(sourceName) && !isPersonNameLine(chapter)) return true
+        if (numberedChapterFile(sourceName) && !isPersonNameLine(chapter) && !printedOnPage(pdfTitle, page1)) return true
         if (fileWords.isEmpty()) return false
         val need = if (fileWords.size <= 1) fileWords.size else 2
         val chapterHits = sharedTitleWords(chapter, fileWords)
         if (chapterHits < need) return false
         return chapterHits > sharedTitleWords(pdfTitle, fileWords)
+    }
+
+    /** The title's words appear in order on the page, ignoring case, punctuation, and line breaks. */
+    private fun printedOnPage(title: String, page: String): Boolean {
+        val key = titleKey(title)
+        if (key.isEmpty()) return false
+        return " ${titleKey(page)} ".contains(" $key ")
     }
 
     /** The large line and the PDF author are the same name, ignoring order and punctuation. */

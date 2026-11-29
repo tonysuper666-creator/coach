@@ -1092,6 +1092,22 @@ class LiteratureFollowTest {
         }
     }
 
+    @Test fun numberedPaperKeepsTheTitlePrintedOnItsFirstPage() {
+        val root = Files.createTempDirectory("coach-follow-numbered-paper-")
+        try {
+            val library = TextbookLibrary(root.resolve("library"))
+            val imported = library.importBook(numberedPaperPdf(root))
+            val meta = library.literaturePaperMeta(imported.id)
+            assertEquals("Patterns of Language Change", meta.title)
+            assertFalse(meta.replacesWholeBook)
+            val paper = LiteratureFollow.load(library, imported.id)
+            assertEquals("Patterns of Language Change", paper.title)
+            assertEquals(paper.title, library.facingTitle(imported.id, imported.title))
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
     @Test fun pdfBookTitleStillUsesTheLargeTypeChapter() {
         val root = Files.createTempDirectory("coach-follow-book-in-pdf-info-")
         try {
@@ -1511,6 +1527,26 @@ class LiteratureFollowTest {
                 DrawnLine("Collected Studies in Natural Philosophy", 740f, 12f),
                 DrawnLine("Quantum Mechanics", 690f, 20f),
                 DrawnLine("The keeper argued that the repository preserved provenance across decades.", 630f, 11f),
+            ),
+        )
+    }
+
+    private fun numberedPaperPdf(root: Path): Path = pdfSized(
+        root,
+        "003.pdf",
+        "Patterns of Language Change",
+        author = "Ada Palmer",
+    ) { _ ->
+        listOf(
+            listOf(
+                DrawnLine("Patterns of Language Change", 710f, 22f),
+                DrawnLine("Ada Palmer", 670f, 11f),
+                DrawnLine("The available data include independently recorded changes across many years.", 630f, 11f),
+            ),
+            listOf(
+                DrawnLine("Methods and Materials", 710f, 16f),
+                DrawnLine("The survey pooled several hundred observations collected across five regions.", 670f, 11f),
+                DrawnLine("The available data include independently recorded changes across many years.", 630f, 11f),
             ),
         )
     }

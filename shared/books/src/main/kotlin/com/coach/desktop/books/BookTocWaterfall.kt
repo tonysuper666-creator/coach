@@ -61,7 +61,7 @@ internal object BookTocWaterfall {
         RegexOption.IGNORE_CASE,
     )
     private val FRONT_MATTER_TITLE = Regex(
-        """^(?:Preface(?:\s+(?:to|for)\s+.{1,60})?|Foreword|About\s+the\s+Authors?|Authors?[’']?\s+Acknowledgments?|Publisher[’']?s?\s+Acknowledgments?|Acknowledg(?:e)?ments?|Suggested\s+Pathways.*|How\s+to\s+Use\s+This\s+Book|Introduction\s+to\s+the\s+Book|(?:《[^》]{1,30}》\s*)?(?:作者\s*|著者\s*|译者\s*|譯者\s*|编者\s*|編者\s*)?(?:前\s*言|序\s*言?|自\s*序|代\s*序|导\s*言|導\s*言|引\s*言|编\s*者\s*按|凡\s*例|致\s*谢))$""",
+        """^(?:Preface(?:\s+(?:to|for)\s+.{1,60})?|Foreword|About\s+the\s+Authors?|Authors?[’']?\s+Acknowledgments?|Publisher[’']?s?\s+Acknowledgments?|Acknowledg(?:e)?ments?|Suggested\s+Pathways.*|How\s+to\s+Use\s+This\s+Book|Introduction\s+to\s+the\s+Book|(?:\d{1,2}\.\s+)?(?:Additional\s+Resources?|Learning\s+Resources?|About\s+OpenStax(?:[’']s?\s+Resources?)?|About\s+This\s+Book|Coverage\s+and\s+Scope|Alternate\s+Sequencing|Pedagogical\s+Foundation(?:\s+and\s+Features)?|About\s+(?:the\s+)?Authors?|the\s+Authors?|(?:Senior\s+)?Contributing\s+Authors?|Expert\s+Reviewers?|To\s+the\s+(?:Student|Instructor)|Supplements|Disclaimer)|(?:《[^》]{1,30}》\s*)?(?:作者\s*|著者\s*|译者\s*|譯者\s*|编者\s*|編者\s*)?(?:前\s*言|序\s*言?|自\s*序|代\s*序|导\s*言|導\s*言|引\s*言|编\s*者\s*按|凡\s*例|致\s*谢))$""",
         RegexOption.IGNORE_CASE,
     )
     private val BACK_MATTER_TITLE = Regex(
@@ -643,7 +643,6 @@ internal object BookTocWaterfall {
                     nextInfo.isScaffoldNoise || nextInfo.title.isEmpty() || nextInfo.kind == TocNodeKind.BACK_MATTER
                 }
             val hasLaterPeerBodyChapter = !nestedUnderChapter &&
-                seenChapter &&
                 classified.kind == TocNodeKind.BACK_MATTER &&
                 ((index + 1) until effectiveCandidates.size).any { nextIdx ->
                     val nextCand = effectiveCandidates[nextIdx]
@@ -654,10 +653,15 @@ internal object BookTocWaterfall {
                             (nextInfo.kind == TocNodeKind.CHAPTER &&
                                 (nextInfo.chapterNumberHint == null || lastChapterNum == null || nextInfo.chapterNumberHint > lastChapterNum!!)))
                 }
+            val preChapterBackMatter = inherited == null &&
+                !seenChapter &&
+                !nestedUnderChapter &&
+                !isTrailingBookIndex &&
+                hasLaterPeerBodyChapter
             val chapterNestedBackMatter = inherited == null &&
                 classified.kind == TocNodeKind.BACK_MATTER &&
                 !isTrailingBookIndex &&
-                (nestedUnderChapter || hasLaterPeerBodyChapter)
+                (nestedUnderChapter || (seenChapter && hasLaterPeerBodyChapter))
             val cnChapterUnderPart = inherited == null &&
                 directParent == TocNodeKind.PART &&
                 classified.kind == TocNodeKind.SECTION &&
@@ -671,6 +675,7 @@ internal object BookTocWaterfall {
                     classified.copy(kind = TocNodeKind.PART)
                 chroniclePartMode && classified.title.startsWith("史記 ") ->
                     classified.copy(kind = TocNodeKind.CHAPTER)
+                preChapterBackMatter -> classified.copy(kind = TocNodeKind.FRONT_MATTER)
                 chapterNestedBackMatter -> {
                     val demotedKind = if (directParent in setOf(TocNodeKind.SECTION, TocNodeKind.SUBSECTION)) {
                         TocNodeKind.SUBSECTION

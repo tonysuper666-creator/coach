@@ -10,7 +10,7 @@ import kotlin.test.*
 
 class BookLessonTransportTest {
     @Test fun wholeLessonEntryUsesPairedHttpOnceAndRequiresImportConsent(): Unit = runBlocking {
-        val root = Files.createTempDirectory("lesson-transport-")
+        val root = Files.createTempDirectory("lesson-transport-").toRealPath()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val received = java.util.concurrent.CopyOnWriteArrayList<JsonObject>()
         server.createContext("/") { exchange ->

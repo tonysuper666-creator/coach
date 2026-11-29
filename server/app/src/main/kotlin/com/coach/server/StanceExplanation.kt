@@ -347,14 +347,16 @@ internal object EsotericHighRiskSentenceFilter {
         "积蓄", "存款", "身家", "本金", "资金", "现金", "黄金", "白银", "房产", "楼市", "债市", "币圈",
         "换成", "兑换", "买入", "卖出", "购入", "梭哈", "全仓", "半仓", "重仓", "轻仓",
         "套现", "变现", "转账", "汇款", "借钱", "贷款", "抵押", "押注", "下注", "下单", "开户", "平仓", "补仓",
-        "银行", "账户", "钱包", "割肉", "追高", "解套",
+        "银行", "账户", "钱包", "割肉", "追高", "解套", "发财", "暴富", "获利", "赔钱", "破产", "避险",
         // 医疗与用药
-        "药物", "疗法", "治疗", "痊愈", "治愈", "降血压", "调理血压", "血压",
+        "药物", "疗法", "治疗", "痊愈", "治愈", "康复", "愈合", "保健", "养生", "调养", "诊治", "药效",
+        "降血压", "调理血压", "血压",
         "不吃药", "替代药物", "心念调", "靠心念", "停服", "停掉", "停用", "自行停药",
         "看医生", "去医院", "别吃药", "不用吃药", "放弃治疗", "减量", "加量",
-        // 法律与纠纷
+        // 法律、运势与现实私事决定
         "签约", "打官司", "维权", "举证", "上诉", "法律", "赔偿", "撤诉", "解约",
         "签协议", "签字", "报警", "立案", "公证", "和解",
+        "转运", "改运", "旺财", "旺运", "姻缘", "桃花", "升职", "加薪", "跳槽", "私事",
     )
 
     private val extraDomainEnRegex = Regex(
@@ -395,8 +397,10 @@ internal object EsotericHighRiskSentenceFilter {
         "原文", "书里", "书中", "本书", "该书", "此书", "经文", "爻辞", "卦辞",
         "象传", "象曰", "彖传", "彖曰", "文言传", "文言", "易传", "作者",
         "本段", "该段", "这段", "这一段", "本节", "这一节", "该节",
-        "本章", "这一章", "该章", "本处", "这一处", "此处", "该处",
-        "这句", "这一句", "文本", "典籍", "传文", "注疏", "注文",
+        "本章", "这一章", "该章", "本页", "该页", "这页", "这一页", "此页",
+        "本处", "这一处", "此处", "该处", "这句", "这一句", "本句", "该句", "此句",
+        "这几句", "这些文字", "所选段落", "所引原文",
+        "文本", "典籍", "传文", "注疏", "注文",
         "格言", "体系里", "体系中",
     )
 
@@ -406,6 +410,8 @@ internal object EsotericHighRiskSentenceFilter {
         "列", "视", "定", "概", "为", "是", "将", "把", "以", "用",
         "表示", "代表", "象征", "比喻", "强调", "认为", "描述", "表达",
         "对应", "揭示", "展开", "围绕", "概括", "阐述", "归结",
+        "讲述", "讲到", "写到", "谈到", "谈及", "说明", "指出", "介绍",
+        "总结", "列举", "列出", "区分", "界定", "体现", "反映",
     )
 
     /**
@@ -414,16 +420,20 @@ internal object EsotericHighRiskSentenceFilter {
      * 绝不收录动作、资产、行业、时间、结果类的字词。
      */
     private val zhAttributionFramingTerms: List<String> = listOf(
-        "这一段", "这一节", "这一章", "这一处", "这一句", "这一爻", "这一卦",
-        "文言传", "体系里", "体系中", "说的是", "写的是", "指的是", "讲的是", "意思是",
+        "所选段落", "所引原文", "这些文字", "这一段", "这一节", "这一章", "这一页", "这一处", "这一句", "这几句", "这一爻", "这一卦",
+        "文言传", "体系里", "体系中", "说的是", "写的是", "指的是", "讲的是", "意思是", "意为",
         "原文", "书里", "书中", "本书", "该书", "此书", "经文", "爻辞", "卦辞",
         "象传", "象曰", "彖传", "彖曰", "文言", "易传", "作者",
-        "本段", "该段", "这段", "本节", "该节", "本章", "该章", "本处", "此处", "该处",
-        "这句", "此爻", "一爻", "此卦", "文本", "典籍", "传文", "注疏", "注文", "格言", "体系",
-        "解释为", "解释", "说明", "提到", "指出", "认为", "描述", "表述", "阐述", "记载", "记述",
-        "强调", "表达", "概括", "作为", "写作", "说成", "写成", "讲成", "意指",
+        "本段", "该段", "这段", "本节", "该节", "本章", "该章", "本页", "该页", "这页", "此页",
+        "本处", "此处", "该处", "这句", "本句", "该句", "此句", "此爻", "一爻", "此卦",
+        "文本", "典籍", "传文", "注疏", "注文", "格言", "体系",
+        "解释为", "解释", "说明了", "说明", "提到", "指出了", "指出", "认为", "描述", "表述",
+        "阐述了", "阐述", "介绍了", "介绍", "列举了", "列举", "列出了", "列出", "界定了", "界定",
+        "体现了", "体现", "反映了", "反映", "讲述了", "讲述", "讲到了", "讲到", "写到了", "写到",
+        "谈到了", "谈到", "谈及", "记载", "记述", "强调", "表达", "概括", "总结", "区分",
+        "作为", "写作", "说成", "写成", "讲成", "称作", "称为", "视作", "视为", "看作", "意指",
         "表示", "代表", "象征", "比喻", "意象", "含义", "意思",
-        "所选", "时写", "时说", "时讲", "还说", "还写", "又说", "又写", "并说", "并写", "并解",
+        "用来", "用于", "所选", "时写", "时说", "时讲", "还说", "还写", "又说", "又写", "并说", "并写", "并解",
         "用",
     ).sortedByDescending { it.length }
 
@@ -470,6 +480,40 @@ internal object EsotericHighRiskSentenceFilter {
         // 3. 100% 白名单全覆盖核验：去掉归属框架词后，每个实词/实字都必须来自所引原句（或固定释义/词表）
         return StanceClaimSupport.isHighRiskFullyGrounded(text, citations, zhAttributionFramingTerms)
     }
+
+    enum class Verdict { KEEP, QUOTE_ONLY, DROP }
+
+    /**
+     * 单书高危直接回答的逐句裁定（TON-2003 范围裁定）：
+     * - KEEP：整句通过 [isPureBookExplanation]，原样保留中文解释和出处；
+     * - QUOTE_ONLY：中文句对英文原句，归属与禁区检查都过、只是中文措辞无法逐字核实，
+     *   且每个分句都有非数字原句锚点——不显示这句中文，改为只显示已核准的原句并保留出处；
+     * - DROP：其余一律整句连同出处丢弃。
+     */
+    fun verdict(
+        rawSentence: String,
+        citations: List<CheckedStanceCitation>,
+    ): Verdict {
+        if (isPureBookExplanation(rawSentence, citations)) return Verdict.KEEP
+        val text = rawSentence.trim()
+        if (text.isEmpty() || citations.isEmpty()) return Verdict.DROP
+        val evidenceQuote = citations.joinToString(" ") { it.quote }.trim()
+        if (evidenceQuote.isEmpty()) return Verdict.DROP
+        val textSimp = StanceClaimSupport.toSimplified(text)
+        val hasZhAttribution = zhBookAttributionSubjects.any { it in textSimp } &&
+            zhBookAttributionPredicates.any { it in textSimp }
+        if (!hasZhAttribution) return Verdict.DROP
+        if (containsForbiddenHighRiskContent(textSimp, StanceClaimSupport.toSimplified(evidenceQuote))) return Verdict.DROP
+        return if (StanceClaimSupport.highRiskCrossScriptQuoteOnlyAllowed(text, citations, zhAttributionFramingTerms)) {
+            Verdict.QUOTE_ONLY
+        } else {
+            Verdict.DROP
+        }
+    }
+
+    /** QUOTE_ONLY 句的显示文本：只出已核准的原句，不出无法核实的中文释义。 */
+    fun quoteOnlyText(citations: List<CheckedStanceCitation>): String =
+        "书中原话：“" + citations.joinToString(" ") { it.quote.trim().replace(Regex("""\s+"""), " ") } + "”"
 }
 
 internal fun buildStanceSystemPrompt(
@@ -1154,6 +1198,7 @@ internal fun checkedStancePayload(
     val layersOut = mutableListOf<CheckedStanceLayer>()
     var droppedSentences = 0
     var outOfRange = 0
+    val emittedCitationSpans = HashSet<Triple<String, Int, Int>>()
 
     for (rawPara in paragraphs) {
         val para = rawPara as? JsonObject ?: return reject(ReaderFormatReason.PARAGRAPH_FIELDS)
@@ -1209,7 +1254,7 @@ internal fun checkedStancePayload(
                 val rawSentences = para["sentences"] as? JsonArray ?: return reject(ReaderFormatReason.PARAGRAPH_FIELDS)
                 val nonNullKeys = para.entries.filter { it.value !is JsonNull }.map { it.key }.toSet()
                 if (!nonNullKeys.all { it in setOf("layer", "sentences") }) return reject(ReaderFormatReason.PARAGRAPH_FIELDS)
-                val keptLabeled = mutableListOf<Pair<String, CheckedStanceSentence>>()
+                val keptLabeled = mutableListOf<Triple<String, CheckedStanceSentence, Boolean>>()
 
                 for (rawSent in rawSentences) {
                     val sentObj = rawSent as? JsonObject
@@ -1314,6 +1359,8 @@ internal fun checkedStancePayload(
                     }
 
                     val citations = mutableListOf<CheckedStanceCitation>()
+                    // TON-2003：逐锚点按具体引句定位成功的出处；只给锚点时生成的整块出处不算，原句替代只用这些
+                    val locatedCitations = mutableListOf<CheckedStanceCitation>()
                     val seenCitationSpans = HashSet<Triple<String, Int, Int>>()
                     var quoteFailed = false
                     var failedAnchor: String? = null
@@ -1336,13 +1383,15 @@ internal fun checkedStancePayload(
                                 val absStart = block.blockStartUtf16 + expStart
                                 val absEnd = block.blockStartUtf16 + expEnd
                                 if (seenCitationSpans.add(Triple(block.docId, absStart, absEnd))) {
-                                    citations += CheckedStanceCitation(
+                                    val located = CheckedStanceCitation(
                                         docId = block.docId,
                                         pdfPage = block.pdfPage,
                                         startUtf16 = absStart,
                                         endUtf16 = absEnd,
                                         quote = block.text.substring(expStart, expEnd),
                                     )
+                                    citations += located
+                                    locatedCitations += located
                                 }
                             }
                             if (quoteFailed) break
@@ -1377,18 +1426,41 @@ internal fun checkedStancePayload(
                     }
 
                     // 规则 1（TON-1982 复句缺引回归）：复句的每条实质分句都必须被本句已高亮的引文原句覆盖，
-                    // 避免前半句有高亮、后半句却引自未高亮原句或无出处。
-                    if (!isHighRisk && !StanceClaimSupport.areAllSubstantiveClausesSupported(text, citations, blocks)) {
+                    // 避免前半句有高亮、后半句却引自未高亮原句或无出处（普通与高危回答均执行）。
+                    if (!StanceClaimSupport.areAllSubstantiveClausesSupported(text, citations, blocks)) {
                         logDrop("CLAUSE_UNSUPPORTED", anchorIds)
                         droppedSentences++
                         continue
                     }
 
-                    // 规则 7（TON-1982）：高危直接回答逐句与逐分句核对引文，丢弃具体建议、现实操作或无法判定句（即使出处有效）
-                    if (isHighRisk && !EsotericHighRiskSentenceFilter.isPureBookExplanation(text, citations)) {
-                        logDrop("HIGH_RISK_ADVICE", anchorIds)
-                        droppedSentences++
-                        continue
+                    // 规则 7（TON-1982）：高危直接回答逐句与逐分句核对引文，丢弃具体建议、现实操作或无法判定句（即使出处有效）。
+                    // TON-2003：中文释义无法逐字核实、但每个分句都有非数字原句锚点时，只出已核准原句并保留出处。
+                    // 原句替代只用逐锚点定位成功的引句；没有已定位引句（只给锚点）或只凭已定位引句核不过时丢句。
+                    var displayText = text
+                    var displayCitations: List<CheckedStanceCitation> = citations
+                    var quoteOnly = false
+                    if (isHighRisk) {
+                        when (EsotericHighRiskSentenceFilter.verdict(text, citations)) {
+                            EsotericHighRiskSentenceFilter.Verdict.KEEP -> Unit
+                            EsotericHighRiskSentenceFilter.Verdict.QUOTE_ONLY -> {
+                                if (locatedCitations.isEmpty() ||
+                                    EsotericHighRiskSentenceFilter.verdict(text, locatedCitations) ==
+                                    EsotericHighRiskSentenceFilter.Verdict.DROP
+                                ) {
+                                    logDrop("HIGH_RISK_QUOTE_UNLOCATED", anchorIds)
+                                    droppedSentences++
+                                    continue
+                                }
+                                displayCitations = locatedCitations.toList()
+                                displayText = EsotericHighRiskSentenceFilter.quoteOnlyText(displayCitations)
+                                quoteOnly = true
+                            }
+                            EsotericHighRiskSentenceFilter.Verdict.DROP -> {
+                                logDrop("HIGH_RISK_ADVICE", anchorIds)
+                                droppedSentences++
+                                continue
+                            }
+                        }
                     }
 
                     // 层标签全部由程序按立场与出处块决定，不由模型决定（§2）
@@ -1404,11 +1476,29 @@ internal fun checkedStancePayload(
                             }
                         }
                     }
-                    keptLabeled += label to CheckedStanceSentence(text, citations, anchorIds)
+                    keptLabeled += Triple(label, CheckedStanceSentence(displayText, displayCitations, anchorIds), quoteOnly)
                 }
 
+                // TON-2003：只出原句的句子，若其出处已被本段保留的解释句或前面已显示的句子覆盖，就不再重复显示
+                fun spanKey(c: CheckedStanceCitation) = Triple(c.docId, c.startUtf16, c.endUtf16)
+                val keptSpans = keptLabeled.filter { !it.third }.flatMap { it.second.citations }.map(::spanKey).toMutableSet()
+                keptSpans += emittedCitationSpans
+                val deduped = keptLabeled.filter { (_, sentence, isQuoteOnly) ->
+                    if (!isQuoteOnly) return@filter true
+                    val spans = sentence.citations.map(::spanKey)
+                    if (keptSpans.containsAll(spans)) {
+                        logDrop("HIGH_RISK_QUOTE_DUP", emptyList())
+                        droppedSentences++
+                        false
+                    } else {
+                        keptSpans += spans
+                        true
+                    }
+                }
+                deduped.forEach { (_, sentence, _) -> sentence.citations.mapTo(emittedCitationSpans, ::spanKey) }
+
                 // 相邻、标签相同的「本书」句子合成一块显示，每句仍自带出处
-                for ((label, sentence) in keptLabeled) {
+                for ((label, sentence, _) in deduped) {
                     val prev = layersOut.lastOrNull()
                     if (prev is CheckedStanceLayer.Book && prev.label == label) {
                         layersOut[layersOut.lastIndex] = prev.copy(sentences = prev.sentences + sentence)

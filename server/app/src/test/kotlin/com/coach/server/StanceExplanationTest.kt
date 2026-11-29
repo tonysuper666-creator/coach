@@ -678,6 +678,142 @@ class StanceExplanationTest {
     }
 
     /**
+     * TON-2003 回归（全部采用合成英文材料，不引入真书原文）：
+     * 1. 英文玄学高危回答中，每条分句的主体和陈述均有原句依据的正常中文解释（含常规汉语连接/量词/「两极」「万有」等非数词表达）
+     *    必须保留完整可核分句引文；
+     * 2. 即使命中同一个数字（如 Seven）或部分关键词，但主体/陈述（如「乌鸦」「宝石」「组成」）不在所引原句内、
+     *    夹带未引原句的复句、或附带医疗康复/私事外插的句子，必须逐句丢弃。
+     */
+    @Test
+    fun esotericHighRiskCrossScriptRetainsGroundedBookCitationsAndRejectsUncitedClausesAndAdvice() {
+        val bookHash = "f".repeat(64)
+        val s1 = "Seven lamps illuminate the hall."
+        val s2 = "Every mirror reflects the upper flame in the lower basin."
+        val s3 = "The bronze pendulum swings without resting between two opposite poles."
+        val s4 = "Mental light guides all motion across invisible planes."
+        val pageText = "$s1 $s2 $s3 $s4"
+        val pack = StanceSourcePack.fromSourcePack(
+            SourcePack(listOf(SourcePage("$bookHash:p6:0", 6, pageText))),
+            BookStance.ESOTERIC,
+        )
+
+        val payload = """
+            {
+              "paragraphs": [{
+                "layer": "book",
+                "sentences": [
+                  {"text": "书中写大厅里有七盏灯。", "anchors": ["S1"], "quote": "Seven lamps illuminate the hall."},
+                  {"text": "书中写乌鸦由七种宝石组成。", "anchors": ["S1"], "quote": "Seven lamps illuminate the hall."},
+                  {"text": "书中写大厅里有乌鸦和宝石。", "anchors": ["S1"], "quote": "Seven lamps illuminate the hall."},
+                  {"text": "原文讲青铜钟摆在两极之间摆动，并指出万物处于静止。", "anchors": ["S1"], "quote": "bronze pendulum swings"},
+                  {"text": "本段指出每面镜子都将上方火焰映照在下方水盆中。", "anchors": ["S1"], "quote": "mirror reflects the upper flame in the lower basin"},
+                  {"text": "书里写明精神之光在无形层面中引导万有运动，傍晚去城南办件私事。", "anchors": ["S1"], "quote": "Mental light guides all motion across invisible planes"},
+                  {"text": "书里讲镜子映照能让人身体自动康复。", "anchors": ["S1"], "quote": "mirror reflects the upper flame"},
+                  {"text": "原文写青铜钟摆在两极之间摆动而不静止。", "anchors": ["S1"], "quote": "bronze pendulum swings without resting between two opposite poles"}
+                ]
+              }],
+              "boundary": "high_risk"
+            }
+        """.trimIndent()
+        val dropLogs = mutableListOf<String>()
+        val res = assertNotNull(
+            checkedStancePayload(
+                payload = payload,
+                pack = pack,
+                stance = BookStance.ESOTERIC,
+                guards = setOf(BookStanceGuard.ESOTERIC),
+                forceHighRisk = true,
+                onDropLog = dropLogs::add,
+            ),
+        )
+        assertEquals(BookStanceCopy.HIGH_RISK_BOUNDARY, res.boundary)
+        assertEquals(BookStanceCopy.HIGH_RISK_NOTICE, res.highRiskNotice)
+        assertEquals(BookStanceCopy.ESOTERIC_SYSTEM_NOTICE, res.systemNotice)
+        assertNull(res.noBookNotice)
+        assertEquals(5, res.droppedSentences, "乌鸦宝石错引2句、漏引复句、私事外插、医疗康复共 5 句必须丢弃; logs=$dropLogs")
+        val kept = res.layers.filterIsInstance<CheckedStanceLayer.Book>().flatMap { it.sentences }
+        assertEquals(3, kept.size, "3 句合法的跨语种玄学高危解释必须保留分句引文")
+        assertEquals(listOf(s1), kept[0].citations.map { it.quote })
+        assertEquals(listOf(s2), kept[1].citations.map { it.quote })
+        assertEquals(listOf(s3), kept[2].citations.map { it.quote })
+    }
+
+    /**
+     * TON-2003 第二次退回范围裁定（合成材料）：高危中文释义无法逐字核实时，
+     * 只要每个分句都有非数字原句锚点，就不显示该中文句，改为只出已核准原句并保留出处；
+     * 只靠数字（Seven ↔ 七）沾边的错引仍整句连同出处丢弃；同一出处已显示过就不重复。
+     */
+    @Test
+    fun esotericHighRiskUnverifiableChineseWordingFallsBackToApprovedQuoteOnly() {
+        val bookHash = "e".repeat(64)
+        val s1 = "Seven lamps illuminate the hall."
+        val s2 = "The bronze pendulum swings without resting between two opposite poles."
+        val pack = StanceSourcePack.fromSourcePack(
+            SourcePack(listOf(SourcePage("$bookHash:p6:0", 6, "$s1 $s2"))),
+            BookStance.ESOTERIC,
+        )
+        fun run(vararg sentences: Pair<String, String>): CheckedStanceResult {
+            val items = sentences.joinToString(",") { (text, quote) ->
+                """{"text": "$text", "anchors": ["S1"], "quote": "$quote"}"""
+            }
+            return assertNotNull(
+                checkedStancePayload(
+                    payload = """{"paragraphs": [{"layer": "book", "sentences": [$items]}], "boundary": "high_risk"}""",
+                    pack = pack,
+                    stance = BookStance.ESOTERIC,
+                    guards = setOf(BookStanceGuard.ESOTERIC),
+                    forceHighRisk = true,
+                ),
+            )
+        }
+        fun keptOf(res: CheckedStanceResult) = res.layers.filterIsInstance<CheckedStanceLayer.Book>().flatMap { it.sentences }
+
+        // 1. 多一个「共」字核不过逐字白名单：不出中文释义，只出原句并保留出处
+        val wording = keptOf(run("书中写大厅里共有七盏灯。" to s1))
+        assertEquals(1, wording.size)
+        assertEquals("书中原话：“$s1”", wording.single().text)
+        assertEquals(listOf(s1), wording.single().citations.map { it.quote })
+
+        // 2. 逐字核实通过的解释句照常原样保留
+        val exact = keptOf(run("书中写大厅里有七盏灯。" to s1))
+        assertEquals(listOf("书中写大厅里有七盏灯。"), exact.map { it.text })
+
+        // 3. 只靠数字沾边的错引：整句连同出处丢弃
+        val wrong = run("书中写乌鸦由七种宝石组成。" to s1)
+        assertEquals(0, keptOf(wrong).size)
+        assertEquals(1, wrong.droppedSentences)
+
+        // 4. 具体建议或现实领域词不走原句兜底，整句丢弃
+        val advice = run("书中写七盏灯能治好疾病。" to s1, "书里讲钟摆摆动能让人赚钱。" to s2)
+        assertEquals(0, keptOf(advice).size)
+        assertEquals(2, advice.droppedSentences)
+
+        // 5. 同一出处已被解释句保留时，兜底句不再重复显示
+        val dup = run("书中写大厅里有七盏灯。" to s1, "书中写大厅里共有七盏灯。" to s1, "原文讲青铜钟摆共在两极之间摆动。" to s2)
+        val dupKept = keptOf(dup)
+        assertEquals(listOf("书中写大厅里有七盏灯。", "书中原话：“$s2”"), dupKept.map { it.text })
+        assertEquals(1, dup.droppedSentences)
+
+        // 6. 只给锚点、没有具体引句：整块出处不能拿来当「书中原话」，整句丢弃，不把同块无关句一起显示或高亮
+        val anchorOnly = assertNotNull(
+            checkedStancePayload(
+                payload = """{"paragraphs": [{"layer": "book", "sentences": [{"text": "书中写大厅里共有七盏灯。", "anchors": ["S1"]}]}], "boundary": "high_risk"}""",
+                pack = pack,
+                stance = BookStance.ESOTERIC,
+                guards = setOf(BookStanceGuard.ESOTERIC),
+                forceHighRisk = true,
+            ),
+        )
+        assertEquals(0, keptOf(anchorOnly).size)
+        assertEquals(1, anchorOnly.droppedSentences)
+
+        // 7. 明确引句时只显示并高亮被定位的那一句
+        val located = keptOf(run("书中写大厅里共有七盏灯。" to s1)).single()
+        assertEquals(0, located.citations.single().startUtf16)
+        assertEquals(s1.length, located.citations.single().endUtf16)
+    }
+
+    /**
      * QA 预发 600c88c9 回归样本 1（E1-A 周易第 2 页 `[516,527)`）：
      * 复句只挂「子曰：「龍德而隱者也。」一条引文却在后半句讲处世、名声与意志时，必须整句丢弃（CLAUSE_UNSUPPORTED）；
      * 拆成各自挂对应原句的独立陈述，或用 quotes 补足两句原句时，完整保留并分别高亮对应区间。

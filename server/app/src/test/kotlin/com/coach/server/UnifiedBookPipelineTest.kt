@@ -465,6 +465,12 @@ class UnifiedBookPipelineTest {
             // Deleting the owner's unified shelf book unbinds it cleanly and restores legacy 409 check.
             assertEquals(200, h.request("/v1/books/$shelfBookId", "DELETE", h.ownerCredential, private = true).statusCode())
             assertEquals(409, h.request("/v1/library/explain", "POST", h.ownerCredential, explainBody, private = true).statusCode())
+
+            // Personal shelf upload accepts book titles containing "Question and Answer" (TON-2003).
+            val qaTitle = "The Key to Theosophy / Being a Clear Exposition, in the Form of Question and Answer"
+            val qaBytes = "Synthetic personal dialogue book content.".toByteArray()
+            val qaUpload = h.upload(h.ownerCredential, qaBytes, format = "epub", title = qaTitle, private = true)
+            assertEquals(200, qaUpload.statusCode(), qaUpload.body())
         }
     }
 

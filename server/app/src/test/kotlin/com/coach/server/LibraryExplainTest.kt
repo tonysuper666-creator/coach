@@ -747,5 +747,73 @@ class LibraryExplainTest {
         }
     }
 
+    @Test fun personalImportAllowsQuestionAndAnswerTitlesAcrossExplainLessonAskAndCompanionWhileCatalogStillBlocks() = runBlocking {
+        Harness(local = true, personal = true).use { h ->
+            h.catalog()
+            val qaTitle = "The Key to Theosophy / Being a Clear Exposition, in the Form of Question and Answer, of the Ethics, Science and Philosophy for the Study of Which the Theosophical Society Has Been Founded"
+            val base = personal(h.version)
+            val baseSource = base.getValue("localSource").jsonObject
+            val qaSource = JsonObject(baseSource + ("title" to JsonPrimitive(qaTitle)) + ("format" to JsonPrimitive("epub")))
+            val explainInput = JsonObject(base + ("localSource" to qaSource))
+
+            h.reply()
+            assertEquals(200, h.post(explainInput).first)
+
+            val askInput = JsonObject(explainInput + ("kind" to JsonPrimitive("ask")) + ("question" to JsonPrimitive("这段问答体讲了什么？")))
+            h.reply()
+            assertEquals(200, h.post(askInput).first)
+
+            val lessonBook = "b".repeat(64)
+            val lessonText = "Synthetic dialogue paragraph for continuous reading check."
+            val lessonSha = ReaderLibrary.digest(lessonText.toByteArray())
+            val lessonInput = json(
+                "requestId" to "cc01",
+                "kind" to "lesson",
+                "bookPages" to 3,
+                "blocks" to blocks("$lessonBook:p2:0" to lessonText),
+                "localSource" to json(
+                    "schema" to 1,
+                    "book" to lessonBook,
+                    "format" to "epub",
+                    "title" to qaTitle,
+                    "consented" to true,
+                    "pages" to JsonArray(listOf(json("number" to 2, "length" to lessonText.length, "ocr" to false, "sha256" to lessonSha))),
+                ),
+            )
+            h.reply()
+            assertEquals(200, h.post(lessonInput).first)
+
+            // Companion receipt registration also accepts titles containing "Question and Answer".
+            val companionReq = ChapterCompanionRequest(
+                bookId = lessonBook,
+                chapterId = "ch-1",
+                chapterTitle = "Section I",
+                sections = listOf(
+                    SectionBatchInput(
+                        sectionId = "sec-1",
+                        title = "Section I",
+                        blocks = listOf(SectionBlockInput("$lessonBook:p2:0", 2, 0, lessonText)),
+                    ),
+                ),
+            )
+            val companionInput = json(
+                "localSource" to json(
+                    "schema" to 1,
+                    "book" to lessonBook,
+                    "format" to "epub",
+                    "title" to qaTitle,
+                    "consented" to true,
+                    "pages" to JsonArray(listOf(json("number" to 2, "length" to lessonText.length, "ocr" to false, "sha256" to lessonSha))),
+                ),
+            )
+            val companionReceipt = h.imports!!.registerCompanion("phone", companionInput, companionReq, bookPages = 3)
+            assertTrue(h.imports.isCurrent(companionReceipt))
+
+            // Course catalog entries with "Synthetic answers" remain strictly blocked even when localSource is present.
+            h.catalog(h.entry(title = "Synthetic answers"))
+            assertEquals(409, h.post(explainInput).first)
+        }
+    }
+
     private val HttpStatusCodeBad = 400
 }

@@ -5,7 +5,6 @@ import com.coach.domain.LedgerJson
 import com.coach.domain.json
 import com.coach.store.isSableFriend
 import com.coach.store.sha256
-import com.coach.store.tutorSourceAllowed
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -661,7 +660,7 @@ class UnifiedBookPipeline internal constructor(
             throw UnifiedBookError(HttpStatusCode.BadRequest, "unsupported_format", "暂不支持这种教材格式。")
         }
         val title = titleRaw.trim()
-        if (title.length !in 1..300 || title.any(Char::isISOControl) || !tutorSourceAllowed(title)) {
+        if (title.length !in 1..300 || title.any(Char::isISOControl)) {
             throw UnifiedBookError(HttpStatusCode.BadRequest, "invalid_title", "书名无效，请检查后重试。")
         }
         val expectedSha = declaredSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
@@ -2186,7 +2185,7 @@ class UnifiedBookPipeline internal constructor(
             throw UnifiedBookError(HttpStatusCode.BadRequest, "unsupported_format", "暂不支持这种教材格式。")
         }
         val title = titleRaw.trim()
-        if (title.length !in 1..300 || title.any(Char::isISOControl) || !tutorSourceAllowed(title)) {
+        if (title.length !in 1..300 || title.any(Char::isISOControl)) {
             throw UnifiedBookError(HttpStatusCode.BadRequest, "invalid_metadata", "书名无效，请检查后重试。")
         }
         val expectedSha = expectedSha256.trim().lowercase()

@@ -244,13 +244,29 @@ internal object ExplainWire {
         stanceRequest.bookPages?.let { put("bookPages", it) }
     }
 
+    const val GUIDE_NO_BODY = "这一节只有链接、经费这类说明，没有正文可讲。可以翻到下一节，或选一段来问。"
+
+    /**
+     * TON-2015: the one set of blocks a section guide uses for its length check, its request and its local
+     * source receipt. Headings and stand-alone header, DOI and funding lines are left out here, at the entry.
+     */
+    fun sectionGuideBody(context: ExplainSectionContext): List<SourceBlock> =
+        context.sectionBlocks.filterNot { it.heading || isHeaderLikeBlock(it) }
+
+    /** Why [body] cannot go out as a section guide, or null when it can. */
+    fun sectionGuideRefusal(body: List<SourceBlock>): SectionGuideResult.Refused? = when {
+        body.isEmpty() -> SectionGuideResult.Refused(GUIDE_NO_BODY)
+        !BookLessonWire.fits(body) -> SectionGuideResult.Refused(BookLessonWire.TOO_LONG)
+        else -> null
+    }
+
     fun sectionGuideRequest(
         requestId: String,
         blocks: List<SourceBlock>,
         bookPages: Int,
         sectionContext: ExplainSectionContext,
     ): JsonObject {
-        val base = BookLessonWire.request(requestId, blocks.filterNot(::isHeaderLikeBlock), bookPages)
+        val base = BookLessonWire.request(requestId, blocks, bookPages)
         return JsonObject(base + mapOf(
             "kind" to JsonPrimitive("guide"),
             "sectionContext" to encodeSectionContext(sectionContext),
@@ -1087,15 +1103,21 @@ internal fun V7Field(value: String, onValueChange: (String) -> Unit, label: Stri
     }
 }
 
-private val shortUrlLine = Regex("""(?i)https?://\S+|doi\.org|doi:\s*10\.""")
+private val linkToken = Regex("""(?i)https?://\S+|\bdoi\.org/\S*|\bdoi:\s*10\.\S+|\b10\.\d{4,9}/\S+""")
+private val latinWord = Regex("""\p{IsLatin}{2,}""")
+private val hanChar = Regex("""\p{IsHan}""")
 
 /**
- * A short block that is a running header, page counter, DOI/URL stub or a funding/ethics note is
- * not something the section guide may quote.
+ * A short block that is a running header, page counter, funding/ethics note, or a link standing on its own line
+ * (a label plus a DOI or URL) is not something the section guide may quote. A claim that cites a DOI
+ * mid-sentence keeps a sentence once the link is taken out, so it stays.
  */
 internal fun isHeaderLikeBlock(block: SourceBlock): Boolean {
     if (block.heading) return false
     val text = block.text.trim()
     if (text.length > 160) return false
-    return shortUrlLine.containsMatchIn(text) || LiteratureScaffoldNoise.rejectsSentence(text)
+    if (LiteratureScaffoldNoise.rejectsSentence(text)) return true
+    if (!linkToken.containsMatchIn(text)) return false
+    val rest = linkToken.replace(text, " ")
+    return latinWord.findAll(rest).count() + hanChar.findAll(rest).count() / 2 < 6
 }

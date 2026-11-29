@@ -1441,10 +1441,25 @@ function Ensure-CompanionDrawerOpen(
     }
     [pscustomobject]@{ Tab = $tab; Lines = $lines }
 }
+function Get-Step5DrawerLines($lines, [int]$winW, [int]$winH) {
+    $header = Find-CompanionTabLabel $lines '讲解' 18 $winW $winH
+    $minY = $winH * 0.20
+    $minX = if ($winW -ge 1000) { $winW * 0.5 } else { 0 }
+    # A 900dp window at 150% spans 1350 pixels and still has a bottom sheet.
+    if ($header -and $header.Y -ge $winH * 0.30) {
+        $minY = $header.Y2
+        $minX = 0
+    }
+    foreach ($line in $lines) {
+        $box = Get-LineBox $line
+        if ($box.X1 -ge $minX -and $box.Y -gt $minY) { $line }
+    }
+}
+
 # 只认抽屉模块条上与「自测」同排的「要点」（沿用 Find-Step6ModuleStrip 的纯模块词识别，兼容 OCR 粘连如「自测推导」「练习习题」），不能点击正文或顶栏中的同名文字。
 function Find-Step5KeyPointTab($lines, [int]$winW, [int]$winH) {
     $keys = @(); $tests = @()
-    foreach ($line in @($lines)) {
+    foreach ($line in (Get-Step5DrawerLines $lines $winW $winH)) {
         $t = ([string]$line.Text -replace '\s', '')
         if (-not $t -or $t -notmatch '^(?:要点|自测|推导|练习|习题)+$') { continue }
         $box = Get-LineBox $line
@@ -1461,8 +1476,7 @@ function Find-Step5KeyPointTab($lines, [int]$winW, [int]$winH) {
                 $sx2 = [int]($p.X1 + $span * ($idx + $word.Length) / $t.Length)
                 $p = [pscustomobject]@{ X = [int](($sx1 + $sx2) / 2); Y = $p.Y; X1 = $sx1; X2 = $sx2; Y1 = $p.Y1; Y2 = $p.Y2 }
             }
-            if ($winW -ge 1000 -and $p.X -lt ($winW * 0.5)) { continue }
-            if ($p.Y -lt ($winH * 0.20) -or $p.Y -gt ($winH * 0.90)) { continue }
+            if ($p.Y -gt ($winH * 0.90)) { continue }
             if ($word -eq '要点') { $keys += $p } else { $tests += $p }
         }
     }
@@ -1475,26 +1489,22 @@ function Find-Step5KeyPointTab($lines, [int]$winW, [int]$winH) {
     return $null
 }
 function Test-Step5KeyPointView($lines, [int]$winW, [int]$winH) {
-    foreach ($line in @($lines)) {
-        $b = Get-LineBox $line
-        if ($winW -ge 1000 -and $b.X1 -lt ($winW * 0.5)) { continue }
-        if ($b.Y -lt ($winH * 0.20)) { continue }
+    foreach ($line in (Get-Step5DrawerLines $lines $winW $winH)) {
         $t = ([string]$line.Text -replace '\s', '')
         if ($t -match '^讲的是[:：]?第\d+[页頁贞貞虫]|^本章要点[·:：．]|^正在讲解这一页|^正在按节整理|^本章暂无提取要点|^当前页暂未归入正文小节|^登录后可使用本章伴读|^伴读整理已在设置中关闭|^讲解服务.*连不上|^本章伴读.*连不上') { return $true }
     }
     return $false
 }
 function Find-Step5ChapterPoint($lines, [int]$winW, [int]$winH) {
-    $head = @($lines | Where-Object {
-        $b = Get-LineBox $_
-        ($winW -lt 1000 -or $b.X1 -ge ($winW * 0.5)) -and $b.Y -ge ($winH * 0.20) -and
-            (($_.Text -replace '\s', '') -match '^本章要点[·:：．]')
+    $drawer = @(Get-Step5DrawerLines $lines $winW $winH)
+    $head = @($drawer | Where-Object {
+        ($_.Text -replace '\s', '') -match '^本章要点[·:：．]'
     } | Select-Object -First 1)
     if (-not $head.Count) { return $null }
     $headY = (Get-LineBox $head[0]).Y
-    return ($lines | Where-Object {
+    return ($drawer | Where-Object {
         $b = Get-LineBox $_
-        ($winW -lt 1000 -or $b.X1 -ge ($winW * 0.5)) -and $b.Y -gt $headY -and
+        $b.Y -gt $headY -and
             (($_.Text -replace '\s', '') -match '^(?:核心[问同]题|\d+[.、．]\S+)')
     } | Select-Object -First 1)
 }
@@ -1737,8 +1747,7 @@ function Click-Step2ImportPoint([int]$screenX, [int]$screenY) {
 function Open-Step2ImportMenu($lines, [int]$attempt) {
     $settings = Find-Text $lines '设置'
     if (-not $settings -or -not (Test-Step2Home $lines)) { return }
-    $dpi = [WD]::GetDpiForWindow($script:Win)
-    $scale = [Math]::Max(1, $dpi / 96.0)
+    $scale = Get-WindowDpiScale
     # The add control sits just left of Settings. Its popup belongs to a separate
     # window, so keep the same foreground lease until the item has been clicked.
     Invoke-ForegroundStep -InjectsInput -Action {
@@ -1973,6 +1982,8 @@ try {
     # 云端同步可以在步骤 1 之后替换整个首页。每次尝试都按当前帧选入口；
     # 首题标记以真正打开选书框的入口为准，不沿用步骤 1 的快照。
     $firstOpen = $false; $opened = $false
+    $picker = $null
+    if ($InstalledExe) { $priorWindows = Find-AppWindowsByTitle '' }
     foreach ($attempt in 1..4) {
         $homeFrame = Shot 2 "import-home$attempt"
         $entry = Get-HomeImportLabel $homeFrame
@@ -1994,13 +2005,20 @@ try {
         }
         $until = (Get-Date).AddSeconds(6)
         do {
-            if ((Find-AppWindowByTitle '导入文件') -ne [IntPtr]::Zero) { $opened = $true; $firstOpen = $isFirst; break }
+            if ($InstalledExe) {
+                $picker = Find-InstalledImportDialog $priorWindows
+                $opened = $null -ne $picker
+            } else { $opened = (Find-AppWindowByTitle '导入文件') -ne [IntPtr]::Zero }
+            if ($opened) { $firstOpen = $isFirst; break }
             Start-Sleep -Milliseconds 400
         } while ((Get-Date) -lt $until)
         if ($opened) { break }
     }
     if (-not $opened) { Fail 2 '当前首页入口未打开原生选书对话框（见 2-import-home*.png / 2-import-confirm*.png / 2-import-menu*.png）' }
-    if (-not (Choose-File '导入文件' $Book)) { Fail 2 $script:ChooseFileWhy }
+    if ($picker) {
+        if (-not (Choose-File $picker.Title $Book -ExpectedDialog $picker.Handle)) { Fail 2 $script:ChooseFileWhy }
+        Note "选书框「$($picker.Title)」已关闭，文件名框完整路径读回一致"
+    } elseif (-not (Choose-File '导入文件' $Book)) { Fail 2 $script:ChooseFileWhy }
     if ($firstOpen) { Complete-FirstTaste }
     # 导入通常先打开阅读器。还要回首页验证本地书卡，课程和书单可能把它推到首屏以下。
     $r = Get-Rect; $winW = [int]($r.R - $r.L); $winH = [int]($r.B - $r.T)

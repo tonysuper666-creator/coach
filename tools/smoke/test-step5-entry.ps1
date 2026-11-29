@@ -897,6 +897,14 @@ Check 'step5-page-view-recognized' (Test-Step5KeyPointView $step5Page 2160 1350)
 Check 'step5-chapter-point-requires-drawer-heading' ((Find-Step5ChapterPoint $step5Chapter 2160 1350).Text -eq '1．合成要点') 'chapter point missed'
 $outsideKey = @((New-Line '要点' 200 550 48 22), (New-Line '自测' 260 550 48 22))
 Check 'step5-keypoint-tab-requires-drawer' ($null -eq (Find-Step5KeyPointTab $outsideKey 2160 1350)) 'outside tab accepted'
+$sheet = @(
+    (New-Line '讲的是：第 9 页' 42 410 220 20),
+    (New-Line '讲解' 42 562 40 20), (New-Line '提问' 116 562 40 20), (New-Line '批注' 192 562 40 20),
+    (New-Line '要点' 297 652 40 22), (New-Line '自测' 372 652 40 22)
+)
+Check 'step5-scaled-bottom-sheet-tab' ((Find-Step5KeyPointTab $sheet 1350 1050).X -eq 317)
+Check 'step5-scaled-sheet-excludes-reader-heading' (-not (Test-Step5KeyPointView $sheet 1350 1050))
+Check 'step5-scaled-sheet-page-heading' (Test-Step5KeyPointView ($sheet + (New-Line '讲的是：第 3 页' 42 710 220 20)) 1350 1050)
 $loopStart = $src.IndexOf('        $keyView = $false')
 $loopEnd = $src.IndexOf('        # 讲解页的内容', $loopStart)
 if ($loopStart -lt 0 -or $loopEnd -lt 0) { throw 'step 5 key point switch not found' }

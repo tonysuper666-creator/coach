@@ -10,7 +10,6 @@ import org.apache.pdfbox.io.MemoryUsageSetting
 import org.apache.pdfbox.pdmodel.PDDocument
 import org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
-import org.apache.pdfbox.text.PDFTextStripper
 import org.apache.poi.xwpf.usermodel.XWPFDocument
 import org.jsoup.Jsoup
 import org.w3c.dom.Element
@@ -219,7 +218,7 @@ internal class DefaultUnifiedBookProcessor : UnifiedBookProcessor {
     }
 
     private fun pageText(pdf: PDDocument, pageNum: Int): String {
-        val stripper = PDFTextStripper().apply {
+        val stripper = ColumnOrderStripper().apply {
             sortByPosition = true
             startPage = pageNum
             endPage = pageNum

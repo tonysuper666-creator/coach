@@ -73,20 +73,7 @@ class Ton2014OddFormatsCollectionQaTest {
                         remoteCalls++
                         val blocks = payload["blocks"]!!.jsonArray.map { it.jsonObject }
                         val target = blocks.first { it["bookId"]!!.jsonPrimitive.content == bookB.id }
-                        CourseServerCallResult(
-                            body = buildJsonObject {
-                                put("sentences", buildJsonArray {
-                                    add(buildJsonObject {
-                                        put("claim", "论文使用超声心动图测量了患者的心室射血分数。")
-                                        put("blockId", target["blockId"]!!.jsonPrimitive.content)
-                                        put("quoteAnchor", "Echocardiography measured ventricular ejection fraction across patients.")
-                                    })
-                                })
-                                put("hasMaterialConflict", false)
-                                put("conflictSummaryZh", "")
-                            },
-                            error = null,
-                        )
+                        stanceReplyForBlock(payload, bookB, "Echocardiography measured ventricular ejection fraction across patients.", "论文使用超声心动图测量了患者的心室射血分数。", target)
                     }
                 },
             ).getOrThrow()
@@ -174,20 +161,7 @@ class Ton2014OddFormatsCollectionQaTest {
                         val blocks = payload["blocks"]!!.jsonArray.map { it.jsonObject }
                         creditBlockRank = blocks.indexOfFirst { it["page"]!!.jsonPrimitive.content.toInt() == creditPage }
                         val target = blocks[creditBlockRank.coerceAtLeast(0)]
-                        CourseServerCallResult(
-                            body = buildJsonObject {
-                                put("sentences", buildJsonArray {
-                                    add(buildJsonObject {
-                                        put("claim", "本书由 George Long 译成英文。")
-                                        put("blockId", target["blockId"]!!.jsonPrimitive.content)
-                                        put("quoteAnchor", "This English edition was translated by")
-                                    })
-                                })
-                                put("hasMaterialConflict", false)
-                                put("conflictSummaryZh", "")
-                            },
-                            error = null,
-                        )
+                        stanceReplyForBlock(payload, book, "This English edition was translated by", "本书由 George Long 译成英文。", target)
                     }
                 },
             ).getOrThrow()
@@ -203,7 +177,7 @@ class Ton2014OddFormatsCollectionQaTest {
 
     @Test
     fun fiveOddFormatsAndClassicsRetrieveInBookAndRefuseOutOfBook() = runBlocking {
-        val corpusRoot = Path.of(
+        val corpusRoot = System.getenv("COACH_PUBLIC_CORPUS")?.let { Path.of(it) } ?: Path.of(
             System.getProperty("coach.corpus.dir")
                 ?: System.getenv("HOME")
                 ?: System.getProperty("user.home"),
@@ -288,22 +262,11 @@ class Ton2014OddFormatsCollectionQaTest {
                             collectionId = CollectionQaVirtualCollections.READ_LIBRARY_ID,
                             question = q,
                             currentBookId = book.id,
-                            remoteAsk = { _ ->
+                            remoteAsk = { payload ->
                                 serverCalled = true
-                                CourseServerCallResult(
-                                    body = buildJsonObject {
-                                        put("sentences", buildJsonArray {
-                                            add(buildJsonObject {
-                                                put("claim", "书内对应页给出了相关依据。")
-                                                put("blockId", firstBlk.blockId)
-                                                put("quoteAnchor", snippet)
-                                            })
-                                        })
-                                        put("hasMaterialConflict", false)
-                                        put("conflictSummaryZh", "")
-                                    },
-                                    error = null,
-                                )
+                                val target = payload.getValue("blocks").jsonArray.map { it.jsonObject }
+                                    .first { it.getValue("blockId").jsonPrimitive.content == firstBlk.blockId }
+                                stanceReplyForBlock(payload, book, snippet, "书内对应页给出了相关依据。", target)
                             },
                         ).getOrThrow()
                         assertTrue(serverCalled, "Server model must be called for $name q='$q'")
@@ -383,20 +346,7 @@ class Ton2014OddFormatsCollectionQaTest {
                             .split(' ')
                             .take(7)
                             .joinToString(" ")
-                        CourseServerCallResult(
-                            body = buildJsonObject {
-                                put("sentences", buildJsonArray {
-                                    add(buildJsonObject {
-                                        put("claim", "本书由 George Long 英译。")
-                                        put("blockId", target["blockId"]!!.jsonPrimitive.content)
-                                        put("quoteAnchor", anchor)
-                                    })
-                                })
-                                put("hasMaterialConflict", false)
-                                put("conflictSummaryZh", "")
-                            },
-                            error = null,
-                        )
+                        stanceReplyForBlock(payload, endnotesBook, anchor, "本书由 George Long 英译。", target)
                     }
                 },
             ).getOrThrow()

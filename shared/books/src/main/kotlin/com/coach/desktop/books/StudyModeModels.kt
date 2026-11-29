@@ -1124,7 +1124,7 @@ internal object StudyModeStore {
         var readRatio = 0.0
         if (BookSchemaMigration.tableExists(db, "book_chapter_progress")) {
             db.prepareStatement(
-                "SELECT COUNT(*), SUM(CASE WHEN read_state='READ' THEN 1 ELSE 0 END) FROM book_chapter_progress WHERE book_id=?",
+                "SELECT COUNT(*), SUM(CASE WHEN read_state='READ' THEN 1 ELSE 0 END) FROM book_chapter_progress WHERE book_id=? AND toc_node_id <> '${BookStanceLocks.NODE}'",
             ).use { s ->
                 s.setString(1, bookId)
                 s.executeQuery().use { r ->

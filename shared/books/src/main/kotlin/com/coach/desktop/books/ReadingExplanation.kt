@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.coach.protocol.BookStance
+import com.coach.protocol.BookStanceGuard
 import com.coach.ui.v7.V7TextButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -115,6 +116,13 @@ internal fun pageExplainCacheKey(page: Int, blocks: List<SourceBlock>): String {
     return "page-explain:$page:$hash"
 }
 
+internal fun pageStanceCacheKey(screenKey: String, request: ExplainStanceRequest?): String {
+    if (request == null) return screenKey
+    val guards = request.guards.map { it.wire }.sorted().joinToString(",")
+    val readThrough = request.readThroughPage.takeIf { BookStanceGuard.FICTION in request.guards }
+    return "$screenKey:stance-v1:${request.stance.wire}:$guards:$readThrough:${request.bookPages}"
+}
+
 @Composable
 internal fun <T> RetrievedPageLinks(
     sources: List<T>,
@@ -148,9 +156,7 @@ internal fun PageExplanation(
     val blocks = remember(book, page, currentPageOffset, visibleRanges) {
         selectScreenExplainBlocks(book, page, currentPageOffset, visibleRanges)
     }
-    val stanceResolution = remember(book.id, library) {
-        library?.let { BookStanceSources.forLibrary(it).resolve(book) } ?: BookStanceResolution.Undetermined
-    }
+    val stanceResolution = rememberBookStance(book, library)
     val determinedStance = stanceResolution as? BookStanceResolution.Determined
     val bookPages = remember(book.id, book.pages) {
         maxOf(book.pages.size, book.pages.maxOfOrNull { it.number } ?: 1)
@@ -162,8 +168,8 @@ internal fun PageExplanation(
     var switching by remember(book.id, cacheKey) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    fun buildStanceReq(override: BookStance? = null): ExplainStanceRequest? {
-        val det = determinedStance ?: return null
+    fun buildStanceReq(det: BookStanceResolution.Determined?, override: BookStance? = null): ExplainStanceRequest? {
+        if (det == null) return null
         return ExplainStanceRequest(
             stance = override ?: det.defaultStance,
             guards = det.guards,
@@ -172,11 +178,14 @@ internal fun PageExplanation(
         )
     }
 
-    val reply by produceState<ExplainResult?>(null, blocks, cacheKey, explainer.loaded, explainer.identity, enabled, attempt, determinedStance) {
+    val reply by produceState<ExplainResult?>(null, blocks, cacheKey, explainer.loaded, explainer.identity, enabled, attempt) {
         value = null
         if (enabled && blocks.isNotEmpty()) {
-            val cached = if (library != null && determinedStance == null) {
-                withContext(Dispatchers.IO) { runCatching { library.sectionGuide(book.id, cacheKey) }.getOrNull() }
+            val requestedStance = currentBookStance(book, library)
+            val stanceReq = buildStanceReq(requestedStance)
+            val guideKey = pageStanceCacheKey(cacheKey, stanceReq)
+            val cached = if (library != null) {
+                withContext(Dispatchers.IO) { runCatching { library.sectionGuide(book.id, guideKey) }.getOrNull() }
             } else null
             if (cached != null) {
                 value = ExplainResult.Done(SectionGuide.fromCached(cached).explanation)
@@ -184,7 +193,6 @@ internal fun PageExplanation(
             }
             if (explainer.loaded && explainer.identity != null) {
                 val positionRefusal = ExplainResult.Refused("这一页的段落位置无法核对，可以选中一段再问。")
-                val stanceReq = buildStanceReq()
                 suspend fun ask(): ExplainResult = try {
                     if (stanceReq != null) explainer.explainLessonWithStance(blocks, bookPages, stanceReq)
                     else explainer.explainLesson(blocks, bookPages)
@@ -198,14 +206,15 @@ internal fun PageExplanation(
                 if (attempt == 0 && res !== positionRefusal && res is ExplainResult.Refused && res.trouble.retry) {
                     res = ask()
                 }
-                if (res is ExplainResult.Done && library != null && determinedStance == null) {
+                if (res is ExplainResult.Done && library != null) {
                     val toCache = CachedSectionGuide(
+                        stanceAnswer = res.explanation.stanceAnswer,
                         brief = emptyList(),
                         text = res.explanation.text,
                         citations = res.explanation.citations.map { CachedCitation(it.anchor, it.blockId, it.page) },
                         recap = "",
                     )
-                    withContext(Dispatchers.IO) { runCatching { library.saveSectionGuide(book.id, cacheKey, toCache, book) } }
+                    withContext(Dispatchers.IO) { runCatching { library.saveSectionGuide(book.id, guideKey, toCache, book) } }
                 }
                 value = res
             }
@@ -223,7 +232,7 @@ internal fun PageExplanation(
         switching = true
         scope.launch {
             try {
-                val req = buildStanceReq(nextStance) ?: return@launch
+                val req = buildStanceReq(currentBookStance(book, library), nextStance) ?: return@launch
                 val res = explainer.explainLessonWithStance(blocks, bookPages, req)
                 if (res is ExplainResult.Done) {
                     switchedCards += res.explanation
@@ -269,7 +278,7 @@ internal fun PageExplanation(
                                 book = book,
                                 allBlocks = allBlocks,
                                 answer = stanceAns,
-                                bookDefaultStance = determinedStance?.defaultStance,
+                                bookDefaultStance = determinedStance?.classifiedStance,
                                 bookSecondaryStance = determinedStance?.secondaryStance,
                                 bookGuards = determinedStance?.guards.orEmpty(),
                                 showReaderPage = true,

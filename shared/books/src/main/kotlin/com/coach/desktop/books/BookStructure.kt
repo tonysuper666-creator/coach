@@ -735,6 +735,7 @@ internal data class CachedSectionGuide(
     val hardPoints: List<CachedHardPoint> = emptyList(),
     val summary: List<String> = emptyList(),
     val version: Int = CURRENT_VERSION,
+    val stanceAnswer: StanceAnswer? = null,
 ) {
     companion object {
         const val CURRENT_VERSION = 2
@@ -887,6 +888,7 @@ internal object BookStructureStore {
     fun saveGuide(db: Connection, bookId: String, sectionId: String, guide: CachedSectionGuide) {
         val json = buildJsonObject {
             put("version", guide.version)
+            guide.stanceAnswer?.let { put("stanceAnswer", StanceAnswerCodec.encodeStanceAnswer(it)) }
             put("brief", buildJsonArray { guide.brief.forEach { add(it) } })
             put("text", guide.text)
             put("recap", guide.recap)
@@ -934,6 +936,7 @@ internal object BookStructureStore {
                         null
                     } else {
                         CachedSectionGuide(
+                            stanceAnswer = (obj["stanceAnswer"] as? JsonObject)?.let(StanceAnswerCodec::decodeStanceAnswer),
                             brief = obj["brief"]?.jsonArray.orEmpty().map { it.jsonPrimitive.content },
                             text = obj.getValue("text").jsonPrimitive.content,
                             citations = obj["citations"]?.jsonArray.orEmpty().map { el ->

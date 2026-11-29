@@ -192,9 +192,9 @@ class StudyModeInteractionRegressionTest {
             }) {
                 init { loaded = false }
                 override suspend fun load() { calls.add("load"); super.load() }
-                override suspend fun explainLesson(blocks: List<SourceBlock>, bookPages: Int, requestId: String): ExplainResult {
+                override suspend fun explainLessonWithStance(blocks: List<SourceBlock>, bookPages: Int, stanceRequest: ExplainStanceRequest?, requestId: String): ExplainResult {
                     calls.add("page")
-                    return super.explainLesson(blocks, bookPages, requestId)
+                    return super.explainLessonWithStance(blocks, bookPages, stanceRequest, requestId)
                 }
                 override suspend fun fetchChapterCompanion(requestJson: JsonObject, blocks: List<SourceBlock>): ChapterCompanionFetchResult {
                     calls.add("chapter")

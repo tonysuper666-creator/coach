@@ -2,6 +2,8 @@ package com.coach.desktop
 
 import com.coach.client.PairedCredentials
 import com.coach.core.LedgerActor
+import com.coach.desktop.books.BookStanceLocks
+import com.coach.protocol.BookStance
 import com.coach.desktop.books.BookChapterResolver
 import com.coach.desktop.books.ConceptAnswerKind
 import com.coach.desktop.books.ConceptQuoteCandidate
@@ -309,11 +311,15 @@ class OwnerLearningSyncClientTest {
                 }
             }
 
+            BookStanceLocks.write(libA, bookA, BookStance.LIFE)
             syncDir(stagingIdentity, profileA)
             val bookB = libB.importBook(bookSource)
             val bookC = libC.importBook(bookSource)
             syncDir(stagingIdentity, profileB)
             syncDir(DesktopIdentity(stagingBase, otherOwnerCred), profileC)
+
+            assertEquals(BookStance.LIFE, BookStanceLocks.read(libB, bookB))
+            assertNull(BookStanceLocks.read(libC, bookC))
 
             val mapA = libA.conceptMasteryMap(bookA).single { it.chapterId == chapter.tocNodeId }.concepts.associateBy { it.name }
             val mapB = libB.conceptMasteryMap(bookB).single { it.chapterId == chapter.tocNodeId }.concepts.associateBy { it.name }

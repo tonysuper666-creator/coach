@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.Density
 import com.coach.client.PairedCredentials
 import com.coach.desktop.DesktopConnectionSettings
 import com.coach.desktop.DesktopIdentity
+import com.coach.desktop.books.ExplainStanceRequest
 import com.coach.desktop.books.BookExplainer
 import com.coach.desktop.books.BookHudPreferenceStore
 import com.coach.desktop.books.BookScreen
@@ -373,12 +374,13 @@ class R1860ImmersiveDragSelectionTest {
             loaded = true
         }
 
-        override suspend fun explainSelection(
+        override suspend fun explainSelectionWithStance(
             kind: String,
             chosen: SourceBlock,
             context: ExplainSectionContext?,
             question: String?,
             history: List<FollowUpTurn>,
+            stanceRequest: ExplainStanceRequest?,
             requestId: String,
         ): ExplainResult {
             selections += chosen

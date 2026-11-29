@@ -78,7 +78,9 @@ class TxtClassicChapterRetrievalTest {
     @Test
     fun localZhouyiTxtReachesQianAndKunChaptersWhenPresent() {
         val home = System.getenv("HOME")?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home")
-        val source = java.nio.file.Path.of(home, "Coach/materials/public-corpus/chinese/zhouyi/zhouyi.txt")
+        val corpus = System.getenv("COACH_PUBLIC_CORPUS")?.let { java.nio.file.Path.of(it) }
+            ?: java.nio.file.Path.of(home, "Coach/materials/public-corpus")
+        val source = corpus.resolve("chinese/zhouyi/zhouyi.txt")
         org.junit.Assume.assumeTrue("local zhouyi corpus not present", Files.isRegularFile(source))
         val root = Files.createTempDirectory("coach-ton2008-zhouyi-")
         try {

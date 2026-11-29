@@ -114,6 +114,7 @@ internal fun MyLibraryScreen(
             val res = CollectionQaEngine.ask(
                 library = library,
                 collectionId = targetCollectionId,
+                useBookStances = true,
                 question = clean,
                 overrideStance = overrideStance,
                 remoteAsk = { payload ->

@@ -93,7 +93,7 @@ class BookStanceClientTest {
     @Test
     fun undeterminedBookSendsLegacyRequestAndShowsNoHeaderOrSwitcher() = runComposeUiTest {
         val root = folder.root.toPath()
-        val library = TextbookLibrary(root.resolve("library"))
+        val library = TextbookLibrary(root.resolve("library"), stanceSourceOverride = ForcedFileBookStanceSource(root.resolve("library")))
         val book = library.importBook(
             Files.writeString(root.resolve("plain.txt"), "Chapter 1\n\nShe is tolerable, but not handsome enough to tempt me."),
         )
@@ -524,7 +524,7 @@ class BookStanceClientTest {
             """.trimIndent(),
         )
 
-        // 1. 无 book-stance-forced.json 且不自动生成 -> 客户端判定为 undetermined，发旧路径请求（不带 stance/guards）
+        // Missing fixture: the client uses the real fallback even when the question expects knowledge.
         val cacheMissing = root.resolve("cache-missing")
         val missingPrepared = BookStanceCorpusPrep.prepare(
             corpusDir = corpusDir,
@@ -535,10 +535,10 @@ class BookStanceClientTest {
             seedForcedFile = false,
         )
         val missingItem = missingPrepared.getValue("items").jsonArray.single().jsonObject
-        assertEquals("undetermined", missingItem.getValue("stanceSource").jsonPrimitive.content)
+        assertEquals("auto", missingItem.getValue("stanceSource").jsonPrimitive.content)
         val missingReq = missingItem.getValue("request").jsonObject
-        assertNull(missingReq["stance"], "缺少配置时跑题请求不得从题表硬塞 stance")
-        assertNull(missingReq["guards"], "缺少配置时跑题请求不得从题表硬塞 guards")
+        assertEquals("original", missingReq.getValue("stance").jsonPrimitive.content)
+        assertNull(missingReq["guards"])
 
         // 2. 放入自定义的 book-stance-forced.json（与题表不同：life + fiction）-> 请求必须反映客户端实际配置而非题表
         val bookHash = missingItem.getValue("bookHash").jsonPrimitive.content

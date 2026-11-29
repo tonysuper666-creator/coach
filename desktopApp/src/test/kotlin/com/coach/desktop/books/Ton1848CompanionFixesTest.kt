@@ -142,9 +142,10 @@ class Ton1848CompanionFixesTest {
             return CourseServerCallResult(buildJsonObject { }, null)
         }
 
-        override suspend fun explainLesson(
+        override suspend fun explainLessonWithStance(
             blocks: List<SourceBlock>,
             bookPages: Int,
+            stanceRequest: ExplainStanceRequest?,
             requestId: String,
         ): ExplainResult {
             lessonCalls += blocks
@@ -158,12 +159,13 @@ class Ton1848CompanionFixesTest {
             )
         }
 
-        override suspend fun explainSelection(
+        override suspend fun explainSelectionWithStance(
             kind: String,
             chosen: SourceBlock,
             context: ExplainSectionContext?,
             question: String?,
             history: List<FollowUpTurn>,
+            stanceRequest: ExplainStanceRequest?,
             requestId: String,
         ): ExplainResult {
             selectionCalls += Triple(kind, chosen, question)
@@ -494,7 +496,11 @@ class Ton1848CompanionFixesTest {
             val targetBlock = SourceBlock("${book.id}:p1:0", 1, 0, p1.text.indexOf('\n'), false, p1.text.substringBefore('\n'))
             val refusingExplainer = FakeCompanionExplainer(root.resolve("home-fail"), migratedLibrary, refuseSelection = true)
             runBlocking {
-                val res = refusingExplainer.explainSelection("ask", targetBlock, null, "Will this persist?")
+                val resolved = book.automaticStance
+                val res = refusingExplainer.explainSelectionWithStance(
+                    "ask", targetBlock, null, "Will this persist?",
+                    stanceRequest = ExplainStanceRequest(resolved.defaultStance, resolved.guards),
+                )
                 assertTrue(res is ExplainResult.Refused)
             }
             assertNull(migratedLibrary.loadLatestAskThread(book.id))

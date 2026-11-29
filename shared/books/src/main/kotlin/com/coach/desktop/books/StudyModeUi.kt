@@ -61,6 +61,7 @@ internal fun StudyModeSelectorButton(
     modifier: Modifier = Modifier,
     noun: String = "学法",
     maxMenuHeight: Dp = 320.dp,
+    library: TextbookLibrary? = null,
 ) {
     val colors = CoachTheme.colors
     var expanded by remember { mutableStateOf(false) }
@@ -192,6 +193,13 @@ internal fun StudyModeSelectorButton(
 
                 HorizontalDivider(thickness = 1.dp, color = colors.borderSubtle)
 
+                if (library != null) {
+                    val book = androidx.compose.runtime.produceState<Textbook?>(null, library, preference.bookId) {
+                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { library.book(preference.bookId) }.getOrNull() }
+                    }.value
+                    if (book != null) BookStancePreference(book, library)
+                }
+
                 // Adjustment 1: 讲解详略
                 AdjustmentPillRow(
                     label = "详略",
@@ -248,12 +256,13 @@ internal fun StudyModeSelectorButton(
 }
 
 @Composable
-private fun <T> AdjustmentPillRow(
+internal fun <T> AdjustmentPillRow(
     label: String,
     options: List<T>,
     selected: T,
     optionLabel: (T) -> String,
     optionTag: (T) -> String,
+    labelModifier: Modifier = Modifier.width(34.dp),
     onSelect: (T) -> Unit,
 ) {
     val colors = CoachTheme.colors
@@ -267,7 +276,7 @@ private fun <T> AdjustmentPillRow(
             label,
             style = MaterialTheme.typography.labelMedium,
             color = colors.fgSecondary,
-            modifier = Modifier.width(34.dp),
+            modifier = labelModifier,
             maxLines = 1,
         )
         Row(

@@ -171,6 +171,13 @@ def check_item(item: dict[str, Any], pages: dict[str, str], expected_source: str
     if expected_source and actual_source != expected_source:
         failures["SOURCE"].append(f"{qid}: stanceSource={actual_source} expected={expected_source}")
 
+    if expected_source in ("auto", "locked") and entry == "ask":
+        if set(item.get("resolvedGuards") or []) != guards:
+            failures["SOURCE"].append(f"{qid}: resolved guards differ from the book's expected restrictions")
+        initial = meta.get("initialStance")
+        if initial and (item.get("initialResponse") or {}).get("stance") != initial:
+            failures["A4"].append(f"{qid}: expected initial card with stance={initial}")
+
     if item.get("error"):
         failures["A8"].append(f"{qid}: request_error={item['error']}")
         return failures
@@ -404,6 +411,13 @@ def main() -> int:
     entry = run_meta.get("entry", "ask")
 
     answer_files = sorted(answers_dir.glob("*.json"))
+    if "questionIds" in run_meta:
+        by_id = {path.stem: path for path in answer_files}
+        ids = run_meta["questionIds"]
+        if len(set(ids)) != len(ids) or not all(qid in by_id for qid in ids):
+            print("Missing or duplicate question in this run", file=sys.stderr)
+            return 2
+        answer_files = [by_id[qid] for qid in ids]
     if not answer_files:
         print(f"No answer files found under {answers_dir}", file=sys.stderr)
         return 2

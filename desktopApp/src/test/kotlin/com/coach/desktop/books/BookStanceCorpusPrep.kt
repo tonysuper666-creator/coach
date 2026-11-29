@@ -35,6 +35,10 @@ object BookStanceCorpusPrep {
         val questionsPath = Path.of(requireNotNull(opts["--questions"]) { "missing --questions" }).toAbsolutePath().normalize()
         val cacheDir = Path.of(requireNotNull(opts["--cache"]) { "missing --cache" }).toAbsolutePath().normalize()
         val entry = opts["--entry"] ?: "ask"
+        if (entry == "classify") {
+            BookStanceCorpusReport.run(corpusDir, cacheDir)
+            return
+        }
         val mode = opts["--mode"] ?: "forced"
         val onlyIds = opts["--only"]?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
         val includeLocked = (opts["--set"] == "locked")
@@ -78,11 +82,14 @@ object BookStanceCorpusPrep {
         val library = TextbookLibrary(libDir, lazyPdfExtras = true, todayCardEnabled = false)
         val imports = ImportedBookWire(library)
         val specRoot = Json.parseToJsonElement(Files.readString(questionsPath)).jsonObject
-        val booksSpec = specRoot.getValue("books").jsonObject
+        val autoQuestions = mode == "auto" && entry == "ask" && !includeLocked
+        val extraBooks = if (autoQuestions) (specRoot["autoBooks"] as? JsonObject).orEmpty() else emptyMap()
+        val booksSpec = JsonObject(specRoot.getValue("books").jsonObject + extraBooks)
 
         val targetItems: List<JsonObject> = when (entry) {
             "explain" -> specRoot.getValue("explainDefaults").jsonArray.map { it.jsonObject }
-            "ask" -> specRoot.getValue("questions").jsonArray.map { it.jsonObject }.filter { q ->
+            "ask" -> (specRoot.getValue("questions").jsonArray +
+                if (autoQuestions) (specRoot["autoQuestions"] as? JsonArray).orEmpty() else emptyList()).map { it.jsonObject }.filter { q ->
                 val qEntry = q["entry"]?.let { (it as? JsonPrimitive)?.contentOrNull } ?: "ask"
                 val hasLock = q["lock"] != null && q["lock"] !is JsonNull
                 qEntry == "ask" && (if (includeLocked) hasLock else !hasLock)
@@ -110,7 +117,7 @@ object BookStanceCorpusPrep {
         val existingByHash = library.catalog().associateBy { it.id }
 
         // Always import all corpus books when no --only filter (or in collection mode so stance pairs exist), or only needed books when filtered
-        val keysToImport = if (onlyIds == null || entry == "collection") booksSpec.keys else neededBookKeys
+        val keysToImport = if (entry == "collection") booksSpec.keys else neededBookKeys
         for (bookKey in keysToImport) {
             val meta = booksSpec[bookKey]?.jsonObject ?: error("Unknown book key: $bookKey")
             val relFile = (meta["file"] as JsonPrimitive).content
@@ -128,6 +135,9 @@ object BookStanceCorpusPrep {
         }
 
         val libForcedFile = libDir.resolve(ForcedFileBookStanceSource.FILE_NAME)
+        require(mode != "auto" || (forcedConfig == null && !Files.exists(libForcedFile))) {
+            "Automatic verification needs a cache without a forced configuration"
+        }
         if (forcedConfig != null) {
             Files.deleteIfExists(libForcedFile)
             if (Files.isRegularFile(forcedConfig)) {
@@ -154,7 +164,7 @@ object BookStanceCorpusPrep {
 
         val stanceSourceResolver = BookStanceSources.forLibrary(library)
         val pageTexts = LinkedHashMap<String, String>()
-        val preparedItems = if (entry == "collection") {
+        fun prepareItems() = if (entry == "collection") {
             prepareCollectionItems(
                 library = library,
                 booksSpec = booksSpec,
@@ -290,12 +300,32 @@ object BookStanceCorpusPrep {
             }
         }
 
+        val preparedItems = withQuestionLocks(library, importedByKey, targetItems) { prepareItems() }
         return buildJsonObject {
             put("entry", entry)
             put("items", preparedItems)
             put("pages", buildJsonObject {
                 for ((k, v) in pageTexts) put(k, v)
             })
+        }
+    }
+
+    private inline fun <T> withQuestionLocks(
+        library: TextbookLibrary, books: Map<String, Textbook>, items: List<JsonObject>, prepare: () -> T,
+    ): T {
+        val locks = items.mapNotNull { it["lock"] as? JsonObject }.distinct()
+        val written = mutableListOf<Textbook>()
+        try {
+            for (lock in locks) {
+                val book = books.getValue((lock.getValue("book") as JsonPrimitive).content)
+                check(BookStanceLocks.read(library, book) == null) { "Test account has a prior lock" }
+                val stance = requireNotNull(BookStance.fromWire((lock.getValue("stance") as JsonPrimitive).content))
+                BookStanceLocks.write(library, book, stance)
+                written += book
+            }
+            return prepare()
+        } finally {
+            for (book in written) BookStanceLocks.write(library, book, null)
         }
     }
 
@@ -448,6 +478,7 @@ object BookStanceCorpusPrep {
                 val bundle = CollectionQaRetriever.retrieve(
                     library = library,
                     collectionId = colId,
+                    useBookStances = true,
                     question = questionText,
                     readThroughPageOverrides = overrides.takeIf { it.isNotEmpty() },
                 )

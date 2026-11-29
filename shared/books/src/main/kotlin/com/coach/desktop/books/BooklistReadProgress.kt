@@ -309,7 +309,7 @@ internal object BooklistProgressStore {
         if (!BookSchemaMigration.tableExists(db, "book_chapter_progress")) return emptyMap()
         return db.prepareStatement(
             """SELECT toc_node_id, pages_total, dwelled_pages_json, read_state, manual_override, updated_at
-               FROM book_chapter_progress WHERE book_id=?""".trimIndent(),
+               FROM book_chapter_progress WHERE book_id=? AND toc_node_id <> '${BookStanceLocks.NODE}'""".trimIndent(),
         ).use { s ->
             s.setString(1, bookId)
             s.executeQuery().use { r ->

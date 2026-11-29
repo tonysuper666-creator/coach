@@ -65,7 +65,7 @@ internal fun TodayCard(
                     StudyModeSelectorButton(pref, onUpdatePreference = { next, _ ->
                         // Only the preference changes here; the reader opens from 「继续」.
                         pref = StudyModeStore.save(library, next)
-                    }, compact = true, tag = "home-mode-trigger")
+                    }, compact = true, tag = "home-mode-trigger", library = library)
                 }
                 PrimaryButton({ onRead(focus.id) }, enabled = !ui.busy, modifier = Modifier.testTag("home-read")) {
                     Text("继续")

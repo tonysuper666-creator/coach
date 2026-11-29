@@ -41,7 +41,8 @@ class CollectionQaStanceClientTest {
     @Test
     fun oneUndeterminedBookForcesWholeCollectionToUseLegacyPath() = runBlocking {
         val root = folder.root.toPath()
-        val library = TextbookLibrary(root.resolve("library"), todayCardEnabled = false)
+        val library = TextbookLibrary(root.resolve("library"), todayCardEnabled = false,
+            stanceSourceOverride = ForcedFileBookStanceSource(root.resolve("library")))
         val bookA = library.importBook(
             Files.writeString(root.resolve("walden.txt"), "Chapter 1\n\nI went to the woods because I wished to live deliberately."),
         )

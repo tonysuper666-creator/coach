@@ -123,6 +123,7 @@ internal data class SectionGuide(
                 text = cached.text,
                 citations = cached.citations.map { Citation(it.anchor, it.blockId, it.page) },
                 elapsedMs = 0L,
+                stanceAnswer = cached.stanceAnswer,
             ),
             recap = cached.recap,
             hardPoints = cached.hardPoints.map { SectionHardPoint(it.blockId, it.anchor, it.page, it.label, it.explanation) },
@@ -603,15 +604,13 @@ internal fun BookExplainPanel(
         )
     }
 
-    val stanceResolution = remember(book.id, library) {
-        library?.let { BookStanceSources.forLibrary(it).resolve(book) } ?: BookStanceResolution.Undetermined
-    }
+    val stanceResolution = rememberBookStance(book, library)
     val bookPages = remember(book.id, book.pages) {
         maxOf(book.pages.size, book.pages.maxOfOrNull { it.number } ?: 1)
     }
 
-    fun stanceRequestFor(override: BookStance? = null): ExplainStanceRequest? {
-        val det = stanceResolution as? BookStanceResolution.Determined ?: return null
+    suspend fun stanceRequestFor(override: BookStance? = null): ExplainStanceRequest? {
+        val det = currentBookStance(book, library) ?: return null
         return ExplainStanceRequest(
             stance = override ?: det.defaultStance,
             guards = det.guards,
@@ -888,7 +887,7 @@ internal fun BookExplainPanel(
                                         book = book,
                                         allBlocks = blocks,
                                         answer = stanceAns,
-                                        bookDefaultStance = det?.defaultStance,
+                                        bookDefaultStance = det?.classifiedStance,
                                         bookSecondaryStance = det?.secondaryStance,
                                         bookGuards = det?.guards.orEmpty(),
                                         onOpenCitation = { cite ->

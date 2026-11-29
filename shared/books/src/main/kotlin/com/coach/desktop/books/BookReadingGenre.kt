@@ -1,7 +1,10 @@
 package com.coach.desktop.books
 
+internal enum class ReadingGenreKind { PAPER, SAYINGS, DIALOGUE, ESSAY, FICTION, CLASSICAL_PHILOSOPHY }
+
 /** Evidence both recommendation screens can read from an imported book, including offline. */
 internal data class BookReadingGenre(
+    val kind: ReadingGenreKind,
     val reason: String,
     val detail: ExplainDetailLevel,
     val studyMode: BookStudyMode = BookStudyMode.READ_THROUGH,
@@ -73,7 +76,8 @@ internal data class BookReadingGenre(
             val name = title.replace(Regex("""[-_]+"""), " ")
             val book = title.takeIf { it.isNotBlank() }?.let { "《$it》" }.orEmpty()
             val sample = "$opening\n$body"
-            fun classicOrLiterary(advice: String) = BookReadingGenre(
+            fun classicOrLiterary(kind: ReadingGenreKind, advice: String) = BookReadingGenre(
+                kind = kind,
                 reason = book + advice,
                 detail = ExplainDetailLevel.ORIGINAL_ONLY,
                 studyMode = BookStudyMode.READ_THROUGH,
@@ -99,6 +103,7 @@ internal data class BookReadingGenre(
                     else -> "先从摘要找出研究问题，再看作者用了什么证据、得出了什么结论。"
                 }
                 return BookReadingGenre(
+                    kind = ReadingGenreKind.PAPER,
                     reason = book + "是一篇论文。" + focus,
                     detail = ExplainDetailLevel.BRIEF,
                     studyMode = BookStudyMode.QUESTION_DRIVEN,
@@ -107,26 +112,26 @@ internal data class BookReadingGenre(
 
             val hasChronicleToc = tocTitles.any { chronicleToc.containsMatchIn(it) }
             if (!hasChronicleToc && sayings.findAll(opening).take(5).count() == 5) {
-                return classicOrLiterary("是语录体古籍。每读一则，先辨明谁在说、回应谁，再用自己的话解释这句话。")
+                return classicOrLiterary(ReadingGenreKind.SAYINGS, "是语录体古籍。每读一则，先辨明谁在说、回应谁，再用自己的话解释这句话。")
             }
             if ((meditationsTitle.containsMatchIn(name) && (stoicAphorism.containsMatchIn(sample) || tocTitles.any { numberedBookDivision.containsMatchIn(it.trim()) })) ||
                 Regex("""(?i)\benchiridion\b""").containsMatchIn(name)
             ) {
                 val bookDivisions = tocTitles.count { numberedBookDivision.containsMatchIn(it.trim()) }
                 val volumeClause = if (bookDivisions >= 2) "全书分 $bookDivisions 卷收录自省格言" else "分卷收录自省格言"
-                return classicOrLiterary("是古典哲学札记，$volumeClause。每读一则先停下来，体会作者在处境中的省察，再用自己的话说出要义。")
+                return classicOrLiterary(ReadingGenreKind.CLASSICAL_PHILOSOPHY, "是古典哲学札记，$volumeClause。每读一则先停下来，体会作者在处境中的省察，再用自己的话说出要义。")
             }
             if (dialogueTitle.containsMatchIn(name)) {
-                return classicOrLiterary("以对话展开思辨。读一段，先说出谈论的问题，再看作者怎样回应。")
+                return classicOrLiterary(ReadingGenreKind.DIALOGUE, "以对话展开思辨。读一段，先说出谈论的问题，再看作者怎样回应。")
             }
             if (socraticSpeaker.findAll(sample).take(3).count() == 3 && socraticPartner.containsMatchIn(sample)) {
-                return classicOrLiterary("是古典哲学对话。每读完一轮问答，先理清争论的问题，再看论证怎样一步步推进。")
+                return classicOrLiterary(ReadingGenreKind.CLASSICAL_PHILOSOPHY, "是古典哲学对话。每读完一轮问答，先理清争论的问题，再看论证怎样一步步推进。")
             }
             if (isClassicTreatise(name, opening)) {
-                return classicOrLiterary("是古典哲学论著。每读一章先抓住核心命题，再顺着作者的界定与推论读下去。")
+                return classicOrLiterary(ReadingGenreKind.CLASSICAL_PHILOSOPHY, "是古典哲学论著。每读一章先抓住核心命题，再顺着作者的界定与推论读下去。")
             }
             if (essayTitle.containsMatchIn(name)) {
-                return classicOrLiterary("是散文随笔。读完一篇，挑出作者用的一个例子，说说它怎样引出这一篇的想法。")
+                return classicOrLiterary(ReadingGenreKind.ESSAY, "是散文随笔。读完一篇，挑出作者用的一个例子，说说它怎样引出这一篇的想法。")
             }
             val explicitFiction = fictionTitle.containsMatchIn(name) && !fictionTitle.matches(name.trim())
             val dialogueSceneFiction = !nonfictionTitle.containsMatchIn(name) &&
@@ -140,7 +145,7 @@ internal data class BookReadingGenre(
                         "沿航程读下去，把捕鲸见闻和人物的行动联系起来。"
                     else -> "读完一个场景，回想谁对谁说了什么，人物关系又怎样变了。"
                 }
-                return classicOrLiterary("是小说。" + advice)
+                return classicOrLiterary(ReadingGenreKind.FICTION, "是小说。" + advice)
             }
             return null
         }

@@ -82,7 +82,7 @@ def prepare_corpus_requests(
 ) -> Path:
     cache_dir.mkdir(parents=True, exist_ok=True)
     gradle_args = [
-        "./gradlew",
+        str(ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew")),
         ":desktopApp:prepareBookStanceCorpus",
         "--quiet",
         f"-Pstance.corpus={corpus_dir}",
@@ -248,7 +248,7 @@ def main() -> int:
     parser.add_argument("--only", default=None, help="Comma-separated question IDs (e.g. K1-A,X1,X2)")
     parser.add_argument("--corpus", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--cache", type=Path, default=OUT_CACHE_DEFAULT)
+    parser.add_argument("--cache", type=Path)
     parser.add_argument("--server-url", default=os.environ.get("COACH_DEV_SERVER_URL"))
     parser.add_argument("--token", default=os.environ.get("COACH_DEV_TOKEN"))
     parser.add_argument("--device-id", default="desktop")
@@ -259,15 +259,14 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.set_name == "locked":
-        print("--set locked is implemented in stage 2 (TON-1979).", file=sys.stderr)
-        return 2
-    if args.stance == "auto":
-        print("--stance auto is implemented in stage 2 (TON-1979); stage 1/collection uses --stance forced.", file=sys.stderr)
-        return 2
+        if args.entry != "ask":
+            parser.error("--set locked requires --entry ask")
+        args.stance = "auto"
 
     corpus_dir = args.corpus.expanduser().resolve()
     out_dir = args.out.resolve()
-    cache_dir = args.cache.resolve()
+    default_cache = OUT_CACHE_DEFAULT if args.stance == "forced" else OUT_CACHE_DEFAULT / "auto"
+    cache_dir = args.cache.resolve() if args.cache else default_cache
     forced_config = args.forced_config.expanduser().resolve() if args.forced_config else None
 
     prepared_path = prepare_corpus_requests(
@@ -300,6 +299,7 @@ def main() -> int:
         "set": args.set_name,
         "expectedStanceSource": expected_source,
         "itemCount": len(items),
+        "questionIds": [item["id"] for item in items],
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     (out_dir / "run_meta.json").write_text(json.dumps(run_meta, ensure_ascii=False, indent=2), encoding="utf-8")

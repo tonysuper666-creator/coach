@@ -460,7 +460,7 @@ internal object ChapterProgressStore {
         if (!BookSchemaMigration.tableExists(db, "book_chapter_progress")) return null
         return db.prepareStatement(
             """SELECT practice_draft_json FROM book_chapter_progress
-               WHERE book_id=? AND practice_draft_json <> '{}'
+               WHERE book_id=? AND toc_node_id <> '${BookStanceLocks.NODE}' AND practice_draft_json <> '{}'
                ORDER BY updated_at DESC LIMIT 5""".trimIndent(),
         ).use { s ->
             s.setString(1, bookId)

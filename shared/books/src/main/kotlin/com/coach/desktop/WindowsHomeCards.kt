@@ -315,6 +315,7 @@ internal fun HostSearchDialog(
             val res = CollectionQaEngine.ask(
                 library = library,
                 collectionId = col.record.id,
+                useBookStances = false,
                 question = q,
                 remoteAsk = { payload ->
                     if (!activeExplainer.loaded) activeExplainer.load()

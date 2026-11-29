@@ -1081,6 +1081,19 @@ internal fun TextbookReader(
         }
     }
     val practiceDraftNodeId = currentChapterGroup?.chapterId ?: currentSection?.id ?: "p${ui.page}"
+    // Opening the companion may prepare its first question. Browsing into another chapter is passive.
+    val questionEntryChapter = remember(book.id, companionOpen) {
+        val offset = if (readingAnchor.importPage == ui.page) readingAnchor.offsetUtf16 else 0
+        val section = guideController.sectionIndexForAnchor(ui.page, offset)
+        ChapterCompanionGrouping.groupForSection(book, section)?.chapterId
+    }
+    var questionTarget by remember(book.id) { mutableStateOf<BookTocNode?>(null) }
+    var tocQuestionStatuses by remember(book.id) { mutableStateOf(emptyMap<String, ChapterQuestionStatus>()) }
+    LaunchedEffect(book.id, tocOpen, courseContext != null) {
+        if (tocOpen && courseContext == null) {
+            tocQuestionStatuses = withContext(Dispatchers.IO) { library.chapterQuestionStatuses(book.id) }
+        }
+    }
     val exactResumeDraft = resumeDraft?.takeIf { it.bookId == book.id && it.tocNodeId == practiceDraftNodeId }
     var practiceDraft by remember(book.id, practiceDraftNodeId) {
         // 存盘的草稿放到下面后台去读：书库在等别处的写锁时，这里同步去读会把整个窗口卡住。
@@ -1109,9 +1122,13 @@ internal fun TextbookReader(
         if (stored != null && practiceDraft === shown) practiceDraft = stored
         practiceDraftReady = true
     }
-    fun persistPracticeDraft(updated: ChapterPracticeDraft) {
-        practiceDraft = updated
-        val pagesTotal = currentChapterGroup?.pageCount ?: book.pages.size.coerceAtLeast(1)
+    val visibleQuestionStatuses = remember(tocQuestionStatuses, tocOpen, practiceDraftReady, practiceDraftNodeId,
+        practiceDraft.openQuestionJson, practiceDraft.openAttemptsJson) {
+        val current = if (tocOpen && practiceDraftReady) practiceDraft.questionStatus() else null
+        if (current == null) tocQuestionStatuses else tocQuestionStatuses + (practiceDraftNodeId to current)
+    }
+    fun persistPracticeDraft(updated: ChapterPracticeDraft, pagesTotal: Int = currentChapterGroup?.pageCount ?: book.pages.size.coerceAtLeast(1)) {
+        if (updated.tocNodeId == practiceDraftNodeId) practiceDraft = updated
         if (onPracticeDraftChange != null) {
             onPracticeDraftChange(updated, pagesTotal)
         } else {
@@ -1166,8 +1183,8 @@ internal fun TextbookReader(
     val typing = readerTyping(asking, editingJump || jumpFocused, false, session.noting) ||
         askInputFocused || practiceInputFocused || searchOpen || searchFocused
     var pageFocusTick by remember(book.id) { mutableIntStateOf(0) }
-    LaunchedEffect(book.id, ui.page, typing, pdfScrolling, companionOpen, companionTab, tocOpen, pageFocusTick) {
-        if (typing || (companionOpen && companionTab == ReaderCompanionTab.ASK)) return@LaunchedEffect
+    LaunchedEffect(book.id, ui.page, typing, pdfScrolling, companionOpen, companionTab, tocOpen, questionTarget, pageFocusTick) {
+        if (questionTarget != null || typing || (companionOpen && companionTab == ReaderCompanionTab.ASK)) return@LaunchedEffect
         // A successful request already owns focus. Do not leave another frame's
         // request pending: it could steal focus from a newly clicked page field.
         repeat(5) {
@@ -2025,6 +2042,7 @@ internal fun TextbookReader(
                             book = book,
                             onOpenSectionMainline = onOpenSectionMainline,
                             wholeOriginalPageVisible = !textView,
+                            generateQuestionOnOpen = practiceDraftNodeId == questionEntryChapter,
                             currentPage = paragraphPage.number,
                             currentPageOffset = readingAnchor.offsetUtf16,
                             visiblePageRanges = visibleScreenSlices,
@@ -2738,6 +2756,34 @@ internal fun TextbookReader(
             }
         }
 
+        fun jumpToToc(target: BookTocNode) {
+            pendingNavigationIsJump = true
+            pendingDwellJump = true
+            endOrHomeBrowseActive = false
+            explicitTocNodeId = target.id
+            val cleanOffset = book.page(target.startPage)?.let {
+                BookBoundaries.snapToCleanBodyOffset(it.text, target.startOffset)
+            } ?: target.startOffset
+            turnToAnchor(target.startPage, cleanOffset)
+            tocOpen = false
+        }
+
+        questionTarget?.let { target ->
+            key(book.id, target.id) {
+                SavedChapterQuestionDialog(
+                    book, target, library, explainer, studyPreference.explainLang,
+                    currentDraft = practiceDraft.takeIf { practiceDraftReady && it.tocNodeId == target.id },
+                    onDraftChange = ::persistPracticeDraft,
+                    onOpenAnchor = { anchor ->
+                        questionTarget = null
+                        handleCitationJump(BookPassage(book.id, anchor.pdfPage, anchor.startUtf16, anchor.endUtf16, anchor.quoteAnchor))
+                    },
+                    onOpenLogin = { onRelogin?.invoke(if (explainer.revoked) "授权已撤销，请重新登录。" else null) },
+                    onClose = { questionTarget = null },
+                )
+            }
+        }
+
         // 5. 左侧浮动抽屉（目录 + 书签）。
         ImmersiveTocDrawer(
             visible = tocOpen,
@@ -2757,16 +2803,12 @@ internal fun TextbookReader(
                 turnTo(target)
                 tocOpen = false
             },
-            onJumpToc = { target ->
-                pendingNavigationIsJump = true
-                pendingDwellJump = true
-                endOrHomeBrowseActive = false
-                explicitTocNodeId = target.id
-                val cleanOffset = book.page(target.startPage)?.let {
-                    BookBoundaries.snapToCleanBodyOffset(it.text, target.startOffset)
-                } ?: target.startOffset
-                turnToAnchor(target.startPage, cleanOffset)
-                tocOpen = false
+            onJumpToc = ::jumpToToc,
+            questionStatuses = if (courseContext == null) visibleQuestionStatuses else emptyMap(),
+            onOpenQuestion = { target ->
+                closeCompanion()
+                jumpToToc(target)
+                questionTarget = target
             },
             onEditChapter = if (onEditStructure == null) null else { edit -> onEditStructure(book, edit) },
             onSaveBodyStart = { corrected ->

@@ -80,6 +80,26 @@ internal data class ChapterOpenAttempt(
     val items: List<ChapterOpenJudgement>,
 )
 
+internal enum class ChapterQuestionStatus(val label: String) {
+    UNANSWERED("未作答"), NEEDS_READING("待补读"), COMPLETE("已完成")
+}
+
+internal fun ChapterOpenQuestion.remainingPoints(attempts: List<ChapterOpenAttempt>): List<ChapterOpenPoint> {
+    // A retry grades only the submitted subset. Retain the latest verdict for every other point.
+    val latest = attempts.flatMap { it.items }.associateBy { it.id }
+    return points.filter { latest[it.id]?.verdict != "FULL" }
+}
+
+internal fun ChapterPracticeDraft.questionStatus(): ChapterQuestionStatus? {
+    val question = ChapterOpenJson.decodeQuestion(openQuestionJson) ?: return null
+    val attempts = ChapterOpenJson.decodeAttempts(openAttemptsJson)
+    return when {
+        attempts.isEmpty() -> ChapterQuestionStatus.UNANSWERED
+        question.remainingPoints(attempts).isEmpty() -> ChapterQuestionStatus.COMPLETE
+        else -> ChapterQuestionStatus.NEEDS_READING
+    }
+}
+
 internal object ChapterOpenJson {
     private val parser = Json { ignoreUnknownKeys = true }
 
@@ -202,9 +222,6 @@ internal object ChapterOpenJson {
 
     fun historyOf(attempts: List<ChapterOpenAttempt>): ChapterOpenHistory =
         attempts.fold(ChapterOpenHistory()) { history, attempt -> history.add(attempt.items) }
-
-    fun missedIds(attempt: ChapterOpenAttempt?): List<String> =
-        attempt?.items?.filter { it.verdict != "FULL" && it.verdict != "PARTIAL" }?.map { it.id }.orEmpty()
 
     fun buildGenerateRequest(
         bookId: String,

@@ -779,6 +779,8 @@ internal fun ImmersiveTocDrawer(
     onClose: () -> Unit,
     readChapterIds: Set<String> = emptySet(),
     activeTocNodeId: String? = null,
+    questionStatuses: Map<String, ChapterQuestionStatus> = emptyMap(),
+    onOpenQuestion: (BookTocNode) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = CoachTheme.colors
@@ -910,6 +912,17 @@ internal fun ImmersiveTocDrawer(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
                                         )
+                                        questionStatuses[node.id]?.let { status ->
+                                            Text(
+                                                status.label, style = MaterialTheme.typography.labelSmall,
+                                                color = colors.actionPrimary, maxLines = 1, softWrap = false,
+                                                modifier = Modifier.clip(rowShape)
+                                                    .clickable(enabled = !busy, role = Role.Button) { onOpenQuestion(node) }
+                                                    .pointerHoverIcon(PointerIcon.Hand)
+                                                    .padding(horizontal = 4.dp, vertical = 5.dp)
+                                                    .testTag("toc-question-$idx"),
+                                            )
+                                        }
                                         Text(
                                             node.startPage.toString(),
                                             style = MaterialTheme.typography.labelSmall,

@@ -86,6 +86,7 @@ internal fun SingleBookCompanionPanel(
     visiblePageRanges: List<IntRange>? = null,
     onOpenSectionMainline: ((Int) -> Unit)? = null,
     wholeOriginalPageVisible: Boolean = false,
+    generateQuestionOnOpen: Boolean = true,
 ) {
     val colors = CoachTheme.colors
     val originalOnly = studyPreference.detailLevel == ExplainDetailLevel.ORIGINAL_ONLY
@@ -1024,39 +1025,11 @@ internal fun SingleBookCompanionPanel(
                 }
                 }
                 if (!originalOnly) key(book.id, chapterGroup.chapterId) {
-                    ChapterOpenQuestionCard(
-                        language = studyPreference.explainLang,
-                        bookId = book.id,
-                        chapterId = chapterGroup.chapterId,
-                        chapterTitle = chapterGroup.chapterTitle,
-                        pageText = { page -> book.page(page)?.text },
-                        blocks = ChapterCompanionGrouping.wireBlocks(proseGroup ?: chapterGroup),
-                        draft = draft,
-                        explainer = explainer,
-                        aiEnabled = aiEnabled,
-                        onDraftChange = { next ->
-                            updateDraft {
-                                it.copy(
-                                    openQuestionJson = next.openQuestionJson,
-                                    openAttemptsJson = next.openAttemptsJson,
-                                    openAnswerDraft = next.openAnswerDraft,
-                                )
-                            }
-                        },
-                        onOpenAnchor = onOpenAnchor,
-                        onOpenLogin = onOpenLogin,
-                        onPointsGraded = { question, attempt ->
-                            library.recordConceptAnswers(
-                                book = book,
-                                expectedChapterId = chapterGroup.chapterId,
-                                candidates = ConceptMasteryMap.candidatesForChapterOpen(question, attempt),
-                                kind = ConceptAnswerKind.RUBRIC,
-                                signal = LearnerSignalType.RUBRIC_GRADE,
-                                guessed = false,
-                                questionId = "${chapterGroup.chapterId}#open#${attempt.n}",
-                                prompt = question.stem,
-                            )
-                        },
+                    BookChapterQuestionCard(
+                        book = book, chapterGroup = chapterGroup, proseGroup = proseGroup, currentPage = currentPage,
+                        language = studyPreference.explainLang, draft = draft, explainer = explainer,
+                        aiEnabled = aiEnabled, generateOnOpen = generateQuestionOnOpen, library = library,
+                        onDraftChange = onDraftChange, onOpenAnchor = onOpenAnchor, onOpenLogin = onOpenLogin,
                     )
                 }
                 Row(

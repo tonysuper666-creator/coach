@@ -414,6 +414,154 @@ class SingleBookCompanionLiveWindowTest {
         }
     }
 
+    @Test
+    fun directoryRestoresEachSavedQuestionAndRetriesOnlyItsRemainingPoints() {
+        assumeTrue(!GraphicsEnvironment.isHeadless())
+        val root = Files.createTempDirectory("coach-directory-window-")
+        val directory = root.resolve("library")
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        val grades = java.util.concurrent.CopyOnWriteArrayList<JsonObject>()
+        val labels = listOf("未作答", "待补读", "已完成")
+        try {
+            val library = TextbookLibrary(directory)
+            BookHudPreferenceStore(directory).setPinned(true)
+            val books = listOf("11", "12").mapIndexed { bookIndex, name ->
+                val fixture = System.getenv("COACH_TOC_BOOKS")?.let { Path.of(it, "book-$name.md") }
+                    ?: root.resolve("book-$name.md").also { path ->
+                        Files.writeString(path, (1..4).joinToString("\n\u000c\n") { i ->
+                            "# Chapter $i\n\nBook $name chapter $i explains a different example in this series."
+                        })
+                    }
+                val book = library.importBook(fixture)
+                val chapters = BookChapterResolver.chapters(book).filter { it.sectionIndices.isNotEmpty() }.take(3)
+                assertEquals(3, chapters.size)
+                chapters.forEachIndexed { i, chapter ->
+                    val block = chapter.sectionIndices.flatMap { book.lessons[it].blocks }.first { !it.heading && it.text.length >= 5 }
+                    val points = (1..3).map { id -> ChapterOpenPoint("p$id", "Point $name-$i-$id", block.id, block.page,
+                        block.text.take(5), block.start, block.start + 5) }
+                    val state = (bookIndex + i) % 3
+                    val attempts = if (state == 0) emptyList() else listOf(ChapterOpenAttempt(1, "Initial answer",
+                        points.map { point ->
+                            val verdict = if (state == 1 && point.id == "p3") "PARTIAL" else "FULL"
+                            com.coach.domain.grade.ChapterOpenJudgement(point.id, verdict, "", "")
+                        }))
+                    val draft = ChapterPracticeDraft(book.id, chapter.tocNodeId, chapter.firstPage,
+                        openQuestionJson = ChapterOpenJson.encodeQuestion(ChapterOpenQuestion("Question $name-$i", points)),
+                        openAttemptsJson = ChapterOpenJson.encodeAttempts(attempts))
+                    library.saveChapterPracticeDraft(book.id, chapter.tocNodeId, chapter.pagesTotal, draft)
+                }
+                book to chapters
+            }
+            for (round in 0..1) {
+                val reopened = TextbookLibrary(directory)
+                val controller = TextbookController(reopened)
+                runBlocking { controller.load(); controller.openBook(books.first().first.id) }
+                val explainer = object : BookExplainer(DesktopConnectionSettings(root.resolve("connection"), { null }), reopened) {
+                    override suspend fun generateChapterOpenQuestion(input: JsonObject): CourseServerCallResult {
+                        requests.incrementAndGet()
+                        return CourseServerCallResult(null, "Unexpected generation")
+                    }
+                    override suspend fun gradeAndDiagnosePractice(input: JsonObject): PracticeGradeDiagnoseResult {
+                        grades += input
+                        return PracticeGradeDiagnoseResult.Ready(PracticeGradeDiagnoseResponse(
+                            rubricItems = listOf(PracticeRubricItemGrade("p3", "FULL"))))
+                    }
+                }
+                val displayedBook = java.util.concurrent.atomic.AtomicReference<String>()
+                val window = edt {
+                    ComposeWindow().apply {
+                        setSize(1280, 820)
+                        setContent {
+                            val ui = controller.state.collectAsState().value
+                            CoachTheme(dark = round == 1) {
+                                androidx.compose.runtime.SideEffect { displayedBook.set(ui.book?.id) }
+                                TextbookReader(ui, reopened, UnconnectedBookLearningSupport, null, remember { FocusRequester() },
+                                    onNoteSession = {}, onPage = { runBlocking { controller.page(it) } },
+                                    onBack = {}, onLearn = {}, explainProvider = explainer, resumeDraft = ui.activePracticeDraft,
+                                    onPracticeDraftChange = controller::saveChapterPracticeDraft)
+                            }
+                        }
+                        isVisible = true
+                    }
+                }
+                try {
+                    fun hasText(text: String) = edt {
+                        nodes(window).any { n -> n.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == text } }
+                    }
+                    fun openDirectory(bookId: String) {
+                        waitFor("reader ready", window) {
+                            displayedBook.get() == bookId && node(window, "chapter-question-close") == null &&
+                                node(window, "v7-directory-drawer") == null
+                        }
+                        click(window, "v7-directory-toggle")
+                        waitFor("directory", window) { node(window, "v7-directory-drawer") != null }
+                    }
+                    books.forEachIndexed { bookIndex, (book, chapters) ->
+                        if (bookIndex > 0) runBlocking { controller.openBook(book.id) }
+                        val name = if (bookIndex == 0) "11" else "12"
+                        fun checkRows(retried: Boolean) {
+                            chapters.forEachIndexed { i, chapter ->
+                                val row = book.tocNodes.indexOfFirst { it.id == chapter.tocNodeId }
+                                val label = if (retried && bookIndex == 0 && i == 1) "已完成" else labels[(bookIndex + i) % 3]
+                                waitFor("book $name row $i = $label", window) {
+                                    node(window, "toc-question-$row")?.config?.getOrNull(SemanticsProperties.Text)
+                                        ?.singleOrNull()?.text == label
+                                }
+                            }
+                        }
+                        chapters.forEachIndexed { i, chapter ->
+                            openDirectory(book.id)
+                            checkRows(round == 1 && bookIndex == 0 && i > 1)
+                            val row = book.tocNodes.indexOfFirst { it.id == chapter.tocNodeId }
+                            if (bookIndex == 0 && i == 0) {
+                                System.getenv("COACH_W2B_LIVE_SHOTS_DIR")?.let {
+                                    shot(window, Path.of(it, "directory-$round.png"))
+                                }
+                            }
+                            click(window, "toc-question-$row")
+                            waitFor("correct question", window) { hasText("Question $name-$i") }
+                            if ((bookIndex + i) % 3 == 1) {
+                                waitFor("remaining claim", window) { hasText("Point $name-$i-3") }
+                                if (round == 1 && bookIndex == 0) {
+                                    setText(window, "chapter-open-input", "Supplement")
+                                    click(window, "chapter-open-submit")
+                                    waitFor("retry recorded", window) { node(window, "chapter-open-attempt-1") != null }
+                                }
+                            }
+                            click(window, "chapter-question-close")
+                        }
+                        // Keep the companion open while browsing into a chapter with no saved question.
+                        val emptyChapter = BookChapterResolver.chapters(book).firstOrNull {
+                            it.sectionIndices.isNotEmpty() && it !in chapters
+                        }
+                        if (round == 0 && emptyChapter != null) {
+                            click(window, "immersive-companion-toggle")
+                            waitFor("existing question in companion", window) { node(window, "chapter-open-card") != null }
+                            openDirectory(book.id)
+                            val row = book.tocNodes.indexOfFirst { it.id == emptyChapter.tocNodeId }
+                            assertTrue(node(window, "toc-question-$row") == null)
+                            click(window, "toc-item-$row")
+                            waitFor("generation awaits an explicit request", window) { hasText("这一章的开放题还没准备好。") }
+                            click(window, "companion-close")
+                            openDirectory(book.id)
+                            val lastSaved = book.tocNodes.indexOfFirst { it.id == chapters.last().tocNodeId }
+                            click(window, "toc-item-$lastSaved")
+                        }
+                    }
+                } finally {
+                    edt { window.dispose() }
+                    runBlocking { controller.flushPendingSaves() }
+                }
+            }
+            assertEquals(0, requests.get())
+            assertEquals(1, grades.size)
+            assertEquals(books.first().second[1].tocNodeId, grades.single().getValue("chapterId").jsonPrimitive.content)
+            assertEquals("""["p3"]""", grades.single().getValue("retryPointIds").toString())
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
     private fun nodes(window: ComposeWindow): List<SemanticsNode> {
         fun walk(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::walk)
         val owners = window.semanticsOwners + ownedDialogs(window).flatMap { it.semanticsOwners }

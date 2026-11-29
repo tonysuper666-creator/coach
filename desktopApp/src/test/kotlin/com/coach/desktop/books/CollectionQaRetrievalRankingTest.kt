@@ -1,5 +1,10 @@
 package com.coach.desktop.books
 
+import com.coach.protocol.BookStance
+import com.coach.protocol.BookStanceCopy
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.int
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -256,21 +261,18 @@ class CollectionQaRetrievalRankingTest {
                 library = lib,
                 collectionId = CollectionQaVirtualCollections.READ_LIBRARY_ID,
                 question = "如何从选任大臣判断君主",
-                remoteAsk = { _ ->
-                    CourseServerCallResult(
-                        body = buildJsonObject {
-                            put("sentences", buildJsonArray {
-                                add(buildJsonObject {
-                                    put("claim", "君主选任仆从与大臣的眼光，直接反映其本人是否明智。")
-                                    put("blockId", "B1")
-                                    put("quoteAnchor", "choice of servants is of no little importance to a prince")
-                                })
-                            })
-                            put("hasMaterialConflict", false)
-                            put("conflictSummaryZh", "")
-                        },
-                        error = null,
+                remoteAsk = { payload ->
+                    val block = payload.getValue("blocks").jsonArray.first().jsonObject
+                    val page = block.getValue("page").jsonPrimitive.int
+                    val quote = "choice of servants is of no little importance to a prince"
+                    val start = princeBook.page(page)!!.text.indexOf(quote)
+                    val cite = StanceCitation(
+                        "${princeBook.id}:p$page", page, start, start + quote.length, quote,
+                        block.getValue("bookId").jsonPrimitive.content, princeBook.title,
                     )
+                    val sentence = StanceBookSentence("君主选任仆从与大臣的眼光，直接反映其本人是否明智。", listOf(cite))
+                    val layer = StanceLayer.Book(BookStanceCopy.BOOK_CLASSIC_MAIN, listOf(sentence), cite.bookId, cite.bookTitle)
+                    CourseServerCallResult(StanceAnswerCodec.encodeStanceAnswer(StanceAnswer(BookStance.CLASSIC, listOf(layer))), null)
                 },
             ).getOrThrow()
             assertEquals(1, askTurn.sentences.size)

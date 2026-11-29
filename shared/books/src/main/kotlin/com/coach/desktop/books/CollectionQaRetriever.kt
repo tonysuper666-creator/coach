@@ -2539,18 +2539,22 @@ internal object CollectionQaEngine {
                     ),
                 )
             }
-            if (bundle.blocks.isEmpty()) {
-                return Result.success(
-                    CollectionQaTurn(
-                        question = cleanQ,
-                        sentences = emptyList(),
-                        hasMaterialConflict = false,
-                        conflictSummaryZh = "",
-                        fallbackMessage = "当前材料中暂时没有检索到相关段落，请换个关键词再试。",
-                        collectionId = bundle.collection.id,
-                    ),
+        }
+        // A guarded book can still require a boundary or a missing-progress notice with zero hits.
+        if (bundle.blocks.isEmpty() && bundle.bookStances.none { it.guards.isNotEmpty() }) {
+            val message = "当前材料中暂时没有检索到相关段落，请换个关键词再试。"
+            val stances = bundle.bookStances.map { it.defaultStance }.distinct()
+            val emptyAnswer = stances.firstOrNull()?.let { first ->
+                StanceAnswer(
+                    stance = overrideStance ?: first, layers = emptyList(), noBookNotice = message,
+                    modelCalled = false, isMixedStance = overrideStance == null && stances.size > 1,
                 )
             }
+            return Result.success(CollectionQaTurn(
+                question = cleanQ, sentences = emptyList(), hasMaterialConflict = false,
+                conflictSummaryZh = "", fallbackMessage = message, stanceAnswer = emptyAnswer,
+                collectionId = bundle.collection.id,
+            ))
         }
 
         val stanceWire = if (bundle.allStancesDetermined) {

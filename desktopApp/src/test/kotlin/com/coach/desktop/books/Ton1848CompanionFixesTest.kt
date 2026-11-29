@@ -496,7 +496,11 @@ class Ton1848CompanionFixesTest {
             val targetBlock = SourceBlock("${book.id}:p1:0", 1, 0, p1.text.indexOf('\n'), false, p1.text.substringBefore('\n'))
             val refusingExplainer = FakeCompanionExplainer(root.resolve("home-fail"), migratedLibrary, refuseSelection = true)
             runBlocking {
-                val res = refusingExplainer.explainSelection("ask", targetBlock, null, "Will this persist?")
+                val resolved = book.automaticStance
+                val res = refusingExplainer.explainSelectionWithStance(
+                    "ask", targetBlock, null, "Will this persist?",
+                    stanceRequest = ExplainStanceRequest(resolved.defaultStance, resolved.guards),
+                )
                 assertTrue(res is ExplainResult.Refused)
             }
             assertNull(migratedLibrary.loadLatestAskThread(book.id))

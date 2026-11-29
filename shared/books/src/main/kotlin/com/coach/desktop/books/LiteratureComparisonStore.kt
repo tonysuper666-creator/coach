@@ -37,7 +37,10 @@ internal object LiteratureComparisonStore {
         }
         val cols = BookSchemaMigration.tableColumns(db, "literature_comparisons")
         if ("edited" !in cols) {
-            db.createStatement().use { it.executeUpdate("ALTER TABLE literature_comparisons ADD COLUMN edited INTEGER NOT NULL DEFAULT 0") }
+            db.createStatement().use {
+                it.executeUpdate("ALTER TABLE literature_comparisons ADD COLUMN edited INTEGER NOT NULL DEFAULT 0")
+                it.executeUpdate("UPDATE literature_comparisons SET edited = 1 WHERE result IS NOT NULL")
+            }
         }
         if ("candidate" !in cols) {
             db.createStatement().use { it.executeUpdate("ALTER TABLE literature_comparisons ADD COLUMN candidate TEXT") }

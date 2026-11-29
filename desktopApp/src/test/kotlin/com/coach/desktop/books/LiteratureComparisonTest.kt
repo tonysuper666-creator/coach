@@ -1,7 +1,9 @@
 package com.coach.desktop.books
 
+import com.coach.desktop.reader.Located
 import java.nio.file.Files
 import java.time.Instant
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -11,10 +13,17 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import org.apache.pdfbox.Loader
+import org.apache.pdfbox.pdmodel.PDDocument
+import org.apache.pdfbox.pdmodel.PDPage
+import org.apache.pdfbox.pdmodel.PDPageContentStream
+import org.apache.pdfbox.pdmodel.font.PDType1Font
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -239,6 +248,7 @@ class LiteratureComparisonTest {
                 LiteratureComparisonInput(books).verify(comparisonReply(LiteratureComparisonInput(books).request(), outlineCount = 3), pageOcr).table,
             ).editClaim(books[0].id, "旧版表里的手改主张。")
             val digest = LiteratureComparisonStore.digest(ids)
+            val nullDigest = LiteratureComparisonStore.digest(ids.drop(1))
             library.withCourseDatabase { db ->
                 db.createStatement().use { sql ->
                     sql.executeUpdate(
@@ -260,19 +270,176 @@ class LiteratureComparisonTest {
                     sql.setString(4, LiteratureComparisonInput.toStoredJson(table).toString())
                     sql.setLong(5, 1_700_000_000_000L)
                     sql.executeUpdate()
+
+                    sql.setString(1, course)
+                    sql.setString(2, nullDigest)
+                    sql.setString(3, JsonArray(ids.drop(1).map(::JsonPrimitive)).toString())
+                    sql.setString(4, null)
+                    sql.setLong(5, 1_699_000_000_000L)
+                    sql.executeUpdate()
                 }
             }
             val loaded = library.withCourseDatabase { LiteratureComparisonStore.load(it, course, digest) }
             assertNotNull(loaded)
-            assertFalse(loaded.edited)
+            assertTrue(loaded.edited)
             assertNull(loaded.candidate)
             assertNull(loaded.previousEdited)
             val restored = requireNotNull(LiteratureComparisonInput.restore(requireNotNull(loaded.stored), books))
             assertEquals("旧版表里的手改主张。", restored.rows[0].claim.text)
+            val emptyLoaded = library.withCourseDatabase { LiteratureComparisonStore.load(it, course, nullDigest) }
+            assertNotNull(emptyLoaded)
+            assertFalse(emptyLoaded.edited)
             val cols = library.withCourseDatabase { BookSchemaMigration.tableColumns(it, "literature_comparisons") }
             assertTrue("edited" in cols && "candidate" in cols && "previous_edited" in cols)
         } finally {
             root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun jumpToMockSourcePageRelocatesShiftedAndWrappedQuoteWithoutFallingBackToLineZero() {
+        val root = Files.createTempDirectory("cmp-offset-relocate-")
+        try {
+            val library = TextbookLibrary(root.resolve("library"), lazyPdfExtras = false, todayCardEnabled = false)
+            val pdfPath = root.resolve("headered-paper.pdf")
+            PDDocument().use { pdf ->
+                val font = PDType1Font(Standard14Fonts.FontName.HELVETICA)
+                repeat(2) { pageIdx ->
+                    val page = PDPage()
+                    pdf.addPage(page)
+                    PDPageContentStream(pdf, page).use { stream ->
+                        fun line(y: Float, size: Float, text: String) {
+                            stream.beginText()
+                            stream.setFont(font, size)
+                            stream.newLineAtOffset(45f, y)
+                            stream.showText(text)
+                            stream.endText()
+                        }
+                        line(770f, 9f, "Running Header [Page ${pageIdx + 1}]")
+                        line(710f, 12f, "First sentence on page ${pageIdx + 1} states the baseline model.")
+                        line(688f, 12f, "Second wrapped sentence explains why checksum validation")
+                        line(672f, 12f, "catches corrupted header blocks immediately.")
+                    }
+                }
+                pdf.save(pdfPath.toFile())
+            }
+            val imported = library.importBook(pdfPath)
+            val lit = library.literatureBook(imported.id)
+            val rawPage = requireNotNull(library.book(imported.id).page(1))
+            val litPage = requireNotNull(lit.page(1))
+
+            val singleLineQuote = "First sentence on page 1 states the baseline model."
+            val litSingleStart = litPage.text.indexOf(singleLineQuote)
+            val rawSingleStart = rawPage.text.indexOf(singleLineQuote)
+            assertTrue(litSingleStart >= 0 && rawSingleStart > litSingleStart)
+
+            val wrappedQuote = "Second wrapped sentence explains why checksum validation catches corrupted header blocks immediately."
+            val litWrappedStart = litPage.text.indexOf("Second wrapped sentence")
+            assertTrue(litWrappedStart >= 0)
+            assertFalse(wrappedQuote in rawPage.text)
+
+            val course = library.withCourseDatabase { db ->
+                CourseStore.createCourse(db, "偏移重定位", CourseExamProfile(), listOf(imported.id)).first
+            }
+            val controller = TextbookController(library)
+
+            runBlocking {
+                // 1) Exact quote whose offset differs between literatureBook and raw library.book
+                controller.jumpToMockSourcePage(
+                    course,
+                    imported.id,
+                    1,
+                    singleLineQuote,
+                    BookCompanionAnchor(1, "${imported.id}#p1-$litSingleStart", litSingleStart, litSingleStart + singleLineQuote.length, singleLineQuote),
+                )
+                val jump1 = assertNotNull(controller.state.value.pendingCourseJump)
+                assertEquals(1, jump1.page)
+                assertEquals(rawSingleStart, jump1.start)
+                assertEquals(singleLineQuote, rawPage.text.substring(jump1.start, jump1.end))
+                Loader.loadPDF(pdfPath.toFile()).use { pdf ->
+                    val loc1 = locateCitedPdfRange(PdfPageTextExtraction.extract(pdf, 1), rawPage.text, jump1.start until jump1.end)
+                    assertIs<Located.Found>(loc1.located)
+                }
+
+                // 2) Wrapped quote with space in literatureBook vs newline in raw library.book
+                controller.jumpToMockSourcePage(
+                    course,
+                    imported.id,
+                    1,
+                    wrappedQuote,
+                    BookCompanionAnchor(1, "${imported.id}#p1-$litWrappedStart", litWrappedStart, litWrappedStart + wrappedQuote.length, wrappedQuote),
+                )
+                val jump2 = assertNotNull(controller.state.value.pendingCourseJump)
+                assertEquals(1, jump2.page)
+                val sliced2 = rawPage.text.substring(jump2.start, jump2.end)
+                assertTrue("checksum validation" in sliced2 && "corrupted header blocks immediately." in sliced2)
+                Loader.loadPDF(pdfPath.toFile()).use { pdf ->
+                    val loc2 = locateCitedPdfRange(PdfPageTextExtraction.extract(pdf, 1), rawPage.text, jump2.start until jump2.end)
+                    assertIs<Located.Found>(loc2.located)
+                }
+
+                // 3) Missing quote must NOT fall back to line 0
+                controller.jumpToMockSourcePage(
+                    course,
+                    imported.id,
+                    1,
+                    "This sentence is completely absent from page one.",
+                    BookCompanionAnchor(1, "${imported.id}#p1-0", 0, 10, "This sentence is completely absent from page one."),
+                )
+                assertNull(controller.state.value.pendingCourseJump)
+            }
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun restoreRelocatesShiftedCitationOffsetOnSamePage() {
+        withPapers(2) { books ->
+            val input = LiteratureComparisonInput(books)
+            val table = requireNotNull(input.verify(comparisonReply(input.request(), outlineCount = 3), pageOcr).table)
+            val rawJson = LiteratureComparisonInput.toStoredJson(table)
+            val shiftedJson = buildJsonObject {
+                rawJson.forEach { (k, v) ->
+                    if (k == "rows") {
+                        put("rows", buildJsonArray {
+                            v.jsonArray.forEachIndexed { idx, rowElem ->
+                                val row = rowElem.jsonObject
+                                if (idx == 0) {
+                                    val claim = row.getValue("claim").jsonObject
+                                    val src = claim.getValue("source").jsonObject
+                                    val shiftedSrc = buildJsonObject {
+                                        src.forEach { (sk, sv) ->
+                                            when (sk) {
+                                                "startUtf16" -> put(sk, JsonPrimitive(sv.jsonPrimitive.content.toInt() + 17))
+                                                "endUtf16" -> put(sk, JsonPrimitive(sv.jsonPrimitive.content.toInt() + 17))
+                                                else -> put(sk, sv)
+                                            }
+                                        }
+                                    }
+                                    val shiftedClaim = buildJsonObject {
+                                        claim.forEach { (ck, cv) ->
+                                            if (ck == "source") put(ck, shiftedSrc) else put(ck, cv)
+                                        }
+                                    }
+                                    add(buildJsonObject {
+                                        row.forEach { (rk, rv) ->
+                                            if (rk == "claim") put(rk, shiftedClaim) else put(rk, rv)
+                                        }
+                                    })
+                                } else {
+                                    add(rowElem)
+                                }
+                            }
+                        })
+                    } else {
+                        put(k, v)
+                    }
+                }
+            }
+            val restored = requireNotNull(LiteratureComparisonInput.restore(shiftedJson, books))
+            val restoredClaim = restored.rows[0].claim
+            assertFalse(restoredClaim.pending)
+            assertEquals(table.rows[0].claim.source?.anchor?.startUtf16, restoredClaim.source?.anchor?.startUtf16)
+            assertEquals(table.rows[0].claim.source?.anchor?.quoteAnchor, restoredClaim.source?.anchor?.quoteAnchor)
         }
     }
 

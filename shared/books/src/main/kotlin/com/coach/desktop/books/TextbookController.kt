@@ -2384,10 +2384,7 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
             require(pageObj != null && page == clampedPage && page == exactAnchor.pdfPage) { "原页已变更，请重新打开导读。" }
             // With a supplemental OCR transcript the PDF page may have no matching native text box.
             library.saveTextView(bookId, false)
-            val start = exactAnchor.startUtf16
-            val end = exactAnchor.endUtf16
-            if (start in 0 until end && end <= pageObj.text.length && pageObj.text.substring(start, end) == quote)
-                BookPassage(bookId, page, start, end, quote) else null
+            locateExactAnchorPassage(bookId, pageObj, quote, exactAnchor)
         } else if (pageObj != null) {
             SentenceCitationGate.locatePassageInPage(loaded.id, pageObj, quote, null)
         } else null
@@ -2994,4 +2991,38 @@ internal class TextbookController(val library: TextbookLibrary, var structurePro
             }
         }
     }
+}
+
+internal fun locateExactAnchorPassage(
+    bookId: String,
+    pageObj: BookPage,
+    quote: String,
+    exactAnchor: BookCompanionAnchor,
+): BookPassage? {
+    val text = pageObj.text
+    val effectiveQuote = quote.ifBlank { exactAnchor.quoteAnchor }
+    if (text.isBlank() || effectiveQuote.isBlank()) return null
+    val start = exactAnchor.startUtf16
+    val end = exactAnchor.endUtf16
+    if (start in 0 until end && end <= text.length && text.substring(start, end) == effectiveQuote) {
+        return BookPassage(bookId, pageObj.number, start, end, effectiveQuote)
+    }
+    val matches = mutableListOf<Int>()
+    var cursor = 0
+    while (cursor <= text.length - effectiveQuote.length) {
+        val idx = text.indexOf(effectiveQuote, cursor)
+        if (idx < 0) break
+        matches += idx
+        cursor = idx + 1
+    }
+    if (matches.isNotEmpty()) {
+        val picked = if (matches.size == 1) matches.first() else matches.minBy { kotlin.math.abs(it - start.coerceAtLeast(0)) }
+        return BookPassage(bookId, pageObj.number, picked, picked + effectiveQuote.length, effectiveQuote)
+    }
+    val verified = SentenceCitationGate.verifyOrSnapAnchor(effectiveQuote, text)
+    if (verified.verified && verified.startUtf16 in 0 until verified.endUtf16 && verified.endUtf16 <= text.length) {
+        val raw = text.substring(verified.startUtf16, verified.endUtf16)
+        return BookPassage(bookId, pageObj.number, verified.startUtf16, verified.endUtf16, raw)
+    }
+    return null
 }
